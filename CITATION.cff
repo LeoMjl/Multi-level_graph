@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "Please cite this software when using TaskGraph in your research."
+type: software
+title: "TaskGraph: Dynamic Hierarchical Memory for Long-Horizon Language Model Agents"
+authors:
+  - name: "TaskGraph contributors"
+repository-code: "https://github.com/LeoMjl/Multi-level_graph"
+keywords:
+  - language model agents
+  - agent memory
+  - dependency tracking
+  - hierarchical graphs
+  - information retrieval

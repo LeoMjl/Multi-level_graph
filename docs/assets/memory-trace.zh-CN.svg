@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-labelledby="title desc">
+  <title id="title">目的地信息如何传递到下一步</title>
+  <desc id="desc">出行准备任务中，查看天气预报分为两个步骤。智能体先读取行程，将巴黎写入城市记录，再用这条记录查询天气。</desc>
+  <defs>
+    <marker id="include" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 8 4.5 0 9Z" fill="#8391ad"/>
+    </marker>
+    <marker id="order" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 11 6 0 12Z" fill="#414bc7"/>
+    </marker>
+    <marker id="use" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 11 6 0 12Z" fill="#008972"/>
+    </marker>
+    <style>
+      text {font-family:Inter,'Segoe UI',Arial,'Noto Sans CJK SC','Microsoft YaHei',sans-serif;fill:#202c49;font-weight:600;font-size:21px}
+      .level {fill:#5a6681;font-size:19px}
+      .index {fill:#4450bc;font-size:17px;letter-spacing:1px}
+      .node {text-anchor:middle}
+      .link {fill:none;stroke:#8391ad;stroke-width:2.2;marker-end:url(#include)}
+      .sequence {fill:none;stroke:#414bc7;stroke-width:3.5;marker-end:url(#order)}
+      .dependency {fill:none;stroke:#008972;stroke-width:3.5;marker-end:url(#use)}
+      .key {font-size:17px;fill:#465474}
+    </style>
+  </defs>
+  <rect x="1" y="1" width="958" height="438" rx="20" fill="#f7f9fe" stroke="#dce3f0" stroke-width="2"/>
+  <path d="M196 23V366M28 385H932" stroke="#d7deef" stroke-width="1.5"/>
+  <g fill="#e7ebfb">
+    <rect x="26" y="35" width="44" height="30" rx="8"/>
+    <rect x="26" y="126" width="44" height="30" rx="8"/>
+    <rect x="26" y="235" width="44" height="30" rx="8"/>
+    <rect x="26" y="327" width="44" height="30" rx="8"/>
+  </g>
+  <g>
+    <text class="index" x="37" y="56">L1</text><text class="level" x="84" y="57">任务目标</text>
+    <text class="index" x="37" y="147">L2</text><text class="level" x="84" y="148">阶段</text>
+    <text class="index" x="37" y="256">L3</text><text class="level" x="84" y="257">步骤</text>
+    <text class="index" x="37" y="348">L4</text><text class="level" x="84" y="349">原子记录</text>
+  </g>
+  <!-- The gray hierarchy and the indigo mainline have distinct directions. -->
+  <path class="link" d="M566 78V111"/>
+  <path class="link" d="M566 168V194H374Q364 194 364 204V219"/>
+  <path class="link" d="M566 194H758Q768 194 768 204V219"/>
+  <path class="link" d="M364 279V313"/>
+  <path class="sequence" d="M493 250H633"/>
+  <path class="dependency" d="M493 342H751Q768 342 768 325V284"/>
+  <g class="node">
+    <rect x="401" y="23" width="330" height="54" rx="27" fill="#202c49"/>
+    <text x="566" y="57" style="fill:white">为出行做准备</text>
+    <rect x="417" y="114" width="298" height="54" rx="12" fill="#e6eaff" stroke="#aab5ed" stroke-width="1.5"/>
+    <text x="566" y="148" style="fill:#353c9d">查看目的地天气预报</text>
+    <rect x="236" y="222" width="256" height="56" rx="12" fill="white" stroke="#414bc7" stroke-width="2"/>
+    <circle cx="271" cy="250" r="12" fill="#e7ebff"/>
+    <path d="M265 250l4 4 8-9" stroke="#414bc7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <text x="378" y="257">读取行程</text>
+    <rect x="640" y="222" width="256" height="56" rx="12" fill="#414bc7"/>
+    <path d="M672 241L685 250 672 259Z" fill="#fff"/>
+    <text x="781" y="257" style="fill:white">查询天气</text>
+    <rect x="236" y="316" width="256" height="52" rx="12" fill="#d7f7ef" stroke="#008972" stroke-width="2"/>
+    <text x="364" y="349" style="fill:#076858;font-family:'SFMono-Regular',Consolas,monospace">city = Paris</text>
+    <text x="619" y="330" style="fill:#007664;font-size:17px">选中的证据</text>
+  </g>
+  <g>
+    <path class="link" d="M192 412H231"/><text class="key" x="246" y="418">包含关系</text>
+    <path class="sequence" d="M389 412H428"/><text class="key" x="445" y="418">主线关系</text>
+    <path class="dependency" d="M583 412H622"/><text class="key" x="639" y="418">依赖关系</text>
+  </g>
+</svg>

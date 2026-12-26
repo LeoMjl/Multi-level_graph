@@ -23,6 +23,8 @@ __pycache__/
 *.tif
 *.tiff
 *.svg
+!docs/assets/taskgraph.png
+!docs/assets/memory-trace*.svg
 *.pdf
 *.pptx
 *.docx
