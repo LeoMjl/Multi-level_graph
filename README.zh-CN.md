@@ -21,7 +21,11 @@
 
 ## 工作原理
 
-![智能体从行程中读取目的地，将巴黎写入城市记录，再沿依赖边把这条记录传递给天气查询步骤。](docs/assets/memory-trace.zh-CN.svg)
+![TaskGraph 整体框架。调度器选择当前步骤，智能体依据四层记忆图构建上下文，执行后把结果写回图中，供后续步骤使用。](docs/assets/taskgraph-overview.png)
+
+**图 1 · TaskGraph 整体框架**　[查看高清原图](docs/assets/taskgraph-overview.png?raw=true)
+
+从图中部高亮的阶段 **S2** 和当前步骤 **p4** 看起。蓝色实线箭头表示执行顺序，橙色虚线箭头从证据来源指向使用它的步骤。上方展示智能体如何构建上下文并执行当前步骤，下方展示执行结果如何写回记忆图。此时，后续阶段 **S3** 尚未展开。
 
 ### 四个层级如何表示任务
 
@@ -73,6 +77,8 @@
 在仓库根目录运行[示例程序](examples/trace_memory.py)，只需 Python 标准库。示例使用 StableToolBench 智能体的图结构和调度器，以本地行程作为工具返回值，用一条简单规则代替模型选择目的地。程序执行到天气查询取得输入参数为止，不访问外部天气服务。
 
 ### 从行程读取目的地
+
+![智能体从行程中读取目的地，将巴黎写入城市记录，再沿依赖边把这条记录传递给天气查询步骤。](docs/assets/memory-trace.zh-CN.svg)
 
 ```sh
 python examples/trace_memory.py

@@ -24,6 +24,7 @@ __pycache__/
 *.tiff
 *.svg
 !docs/assets/taskgraph.png
+!docs/assets/taskgraph-overview.png
 !docs/assets/memory-trace*.svg
 *.pdf
 *.pptx

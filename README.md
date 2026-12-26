@@ -21,7 +21,11 @@ Suppose an agent needs the weather at a traveler's destination. The itinerary sa
 
 ## How TaskGraph works
 
-![The itinerary step records Paris as the city. A dependency carries that record into the weather step.](docs/assets/memory-trace.svg)
+![TaskGraph overview. The scheduler selects a step, the agent builds its context from the four-level graph, and the result updates memory for the next step.](docs/assets/taskgraph-overview.png)
+
+**Figure 1 · TaskGraph overview** · [Open full size](docs/assets/taskgraph-overview.png?raw=true)
+
+Start in the middle with the highlighted stage **S2** and step **p4**. Blue arrows show execution order. Orange dashed arrows lead from the records that supply evidence to the step that uses them. The top row shows how the agent builds context and executes the step. The bottom row shows how the result feeds back into memory. Stage **S3** is still unexpanded.
 
 ### Four levels of memory
 
@@ -73,6 +77,8 @@ The [prompt templates](prompts/taskgraph_agent_prompts.json) specify the inputs 
 Run the [example](examples/trace_memory.py) from the repository root with the Python standard library. It uses the StableToolBench agent's graph and scheduler. A local itinerary supplies the observation, and a simple rule selects the destination in place of a model call. The example stops at the input to the weather lookup.
 
 ### Read a destination
+
+![The itinerary step records Paris as the city. A dependency carries that record into the weather step.](docs/assets/memory-trace.svg)
 
 ```sh
 python examples/trace_memory.py
