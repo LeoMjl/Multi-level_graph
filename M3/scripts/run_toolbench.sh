@@ -88,6 +88,8 @@ for group in "${SUBSETS[@]}"; do
       --openai-key "${MODEL_API_KEY}" \
       --base-url "${BASE_URL}" \
       --chatgpt-model "${MODEL}" \
+      --tokenizer-dir "${TOKENIZER_DIR:?Set TOKENIZER_DIR to the serving tokenizer directory}" \
+      --token-budget "${TOKEN_BUDGET:-0}" \
       --toolbench-key "${TOOLBENCH_KEY}" \
       --num-thread "${NUM_THREADS}" \
       --ablation-mode "${ABLATION_MODE}" \

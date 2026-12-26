@@ -1,4 +1,4 @@
-MAIN_EXPERIMENTS = ["m1", "m2", "m3", "m4"]
+MAIN_EXPERIMENTS = ["m1", "m2", "m3"]
 ABLATION_EXPERIMENTS = ["m1", "m2", "m3"]
 AUXILIARY_EXPERIMENTS = ["a1", "a2", "a3", "a4", "a5"]
 ALL_EXPERIMENTS = MAIN_EXPERIMENTS + AUXILIARY_EXPERIMENTS
@@ -9,6 +9,7 @@ FULL_EXPERIMENTS = ALL_EXPERIMENTS
 LEGACY_EXPERIMENTS = ["exp3", "exp4", "exp5"]
 
 M1_METHODS = [
+    "magma",
     "ours_full",
     "atomic_rag",
     "bounded_context",
@@ -25,6 +26,7 @@ M1_ALL_METHODS = M1_METHODS + M1_OFFICIAL_METHODS
 
 # M2 follows the official LoCoMo event-summarization protocol.
 M2_METHODS = [
+    "magma",
     "ours_full",
     "official_base",
     "official_long_context",
@@ -41,19 +43,8 @@ M3_OFFICIAL_METHODS = [
 ]
 M3_ALL_METHODS = M3_METHODS + M3_OFFICIAL_METHODS
 
-M4_METHODS = ["ours_full"]
-
-# M4 is executed by scripts/run_m4_document_qa.py because its shared document
-# indexes do not fit the generic independent-Episode runner.
-M4_OFFICIAL_METHODS = [
-    "full_text",
-    "raptor",
-    "graphrag",
-    "memorystream",
-]
-M4_ALL_METHODS = M4_OFFICIAL_METHODS + M4_METHODS
 MAIN_METHODS = M1_METHODS + [
-    method for method in M2_METHODS + M3_METHODS + M4_METHODS if method not in M1_METHODS
+    method for method in M2_METHODS + M3_METHODS if method not in M1_METHODS
 ]
 
 ABLATION_METHODS = [
@@ -67,6 +58,15 @@ ABLATION_METHODS = [
 BASE_METHODS = ["ours_full", "truncated_context", "raw_rag", "plan_and_solve"]
 
 METHOD_DISPLAY_NAMES = {
+    "ours_transition": "TaskGraph (transition retrieval)",
+    "ours_hybrid": "TaskGraph (hybrid retrieval)",
+    "ours_focused": "TaskGraph (compact hybrid retrieval)",
+    "ours_semantic": "TaskGraph (semantic workflow retrieval)",
+    "ours_manual": "TaskGraph (workflow and article retrieval)",
+    "ours_paths": "TaskGraph (complete paths and controls)",
+    "ours_steps": "TaskGraph (action counts and control lookup)",
+    "ours_routed": "TaskGraph (question-directed retrieval)",
+    "magma": "MAGMA",
     "ours_full": "TaskGraph",
     "truncated_context": "Truncated Context (Head+Tail 48K)",
     "bounded_context": "Bounded Context (Model Window)",
@@ -112,15 +112,6 @@ EXPERIMENT_METRICS = {
         "SoWR",
         "FAC",
     ],
-    "m4": [
-        "binary_judge_accuracy",
-        "easy_accuracy",
-        "hard_accuracy",
-        "inference_accuracy",
-        "comparison_accuracy",
-        "temporal_accuracy",
-        "rouge_l_recall",
-    ],
     "a1": ["exact_match", "f1", "evidence_recall", "graph_dependency_recall", "token_usage", "latency_ms"],
     "a2": ["exact_match", "f1", "supporting_fact_recall", "dependency_recall", "token_usage", "latency_ms"],
     "a3": ["f1", "evidence_recall", "evidence_precision", "token_usage", "latency_ms"],
@@ -131,10 +122,10 @@ EXPERIMENT_METRICS = {
 PRIMARY_EXPERIMENTS = MAIN_EXPERIMENTS
 
 EXPERIMENT_METHODS = {
-    "m1": M1_METHODS,
+    "m1": M1_METHODS + ["ours_transition", "ours_hybrid", "ours_focused", "ours_semantic",
+                        "ours_manual", "ours_paths", "ours_steps", "ours_routed"],
     "m2": M2_METHODS,
     "m3": M3_METHODS,
-    "m4": M4_METHODS,
     "ablation:m1": ABLATION_METHODS,
     "ablation:m2": M2_METHODS,
     "ablation:m3": ABLATION_METHODS,

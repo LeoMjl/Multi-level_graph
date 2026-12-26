@@ -4,6 +4,7 @@ from Algorithms.single_chain import single_chain
 from Prompts.ReAct_prompts import FORMAT_INSTRUCTIONS_SYSTEM_FUNCTION, FORMAT_INSTRUCTIONS_USER_FUNCTION
 from Tree.Tree import tree_node
 from mlg.stabletoolbench.ablation import TaskGraphAblation
+from mlg.stabletoolbench.budget import BudgetExceeded, BudgetedModel, QueryBudget
 from mlg.stabletoolbench.chain_runtime import StateDrivenCognitionMixin
 from mlg.stabletoolbench.chain_tree import failure_node
 from mlg.stabletoolbench.planning import STATE_DRIVEN_TASK_DESCRIPTION
@@ -18,11 +19,13 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
         process_id=0,
         start_message_list=None,
         *,
+        tokenizer,
+        token_budget: int | None = None,
         ablation: TaskGraphAblation | None = None,
     ):
         self.ablation = ablation or TaskGraphAblation()
         super().__init__(
-            llm,
+            BudgetedModel(llm, tokenizer, QueryBudget(token_budget)),
             io_func,
             extra_prefix=extra_prefix,
             process_id=process_id,
@@ -31,6 +34,7 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
 
     def to_json(self, answer: bool = False, process: bool = True):
         payload = super().to_json(answer=answer, process=process)
+        payload["query_budget"] = self.llm.budget.report()
         if hasattr(self, "trajectory"):
             payload.update(self._state_driven_artifacts())
         return payload
@@ -39,6 +43,16 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
         return node
 
     def do_chain(self, now_node, single_chain_max_step):
+        self.llm.budget = QueryBudget(self.llm.budget.cumulative_limit, min(50, single_chain_max_step))
+        self._last_node = now_node
+        try:
+            return self._execute()
+        except BudgetExceeded as exc:
+            self.llm.budget.stop_reason = str(exc)
+            self.total_tokens = self.llm.budget.tokens
+            return failure_node(self._last_node, str(exc))
+
+    def _execute(self):
         if self.start_message_list is None:
             system = FORMAT_INSTRUCTIONS_SYSTEM_FUNCTION.replace(
                 "{task_description}",
@@ -75,6 +89,7 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
                 self._expand_stage(stage_id, phase="static_pre_execution")
         now_node = self.tree.root
         while True:
+            self._last_node = now_node
             stage_id = self.trajectory.stage_to_expand()
             if stage_id:
                 self._expand_stage(stage_id)
@@ -93,19 +108,22 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
                 return self._finish_chain(
                     failure_node(now_node, "context pruning output was invalid")
                 )
-            graph_message = {
-                "role": "system",
-                "content": (
-                    "Follow the state-driven TaskGraph below. The scheduler has "
-                    "selected exactly one L3 step and exposed only tools routed to "
-                    "that step. The graph contains only the user query, observable "
-                    "API schemas, the model-created plan, and prior observations.\n"
-                    + self.trajectory.render(keep_node_ids=keep_node_ids)
-                ),
-            }
-            self.llm.change_messages([*self.action_base_messages, graph_message])
+            tools = self.trajectory.routed_tools(scheduled_step_id)
+            memory, size = self.llm.pack_action(
+                self.action_base_messages,
+                "Follow the state-driven TaskGraph below. The scheduler has "
+                "selected exactly one L3 step and exposed only tools routed to "
+                "that step. The graph contains only the user query, observable "
+                "API schemas, the model-created plan, and prior observations.\n",
+                tools,
+                lambda limit: self.trajectory.render(max_chars=limit, keep_node_ids=keep_node_ids),
+                self.ablation.action_context_chars,
+            )
+            self.pruning_trace[-1].update(
+                packed_context=memory, packed_chars=len(memory), memory_tokens=size,
+            )
             new_message, error_code, total_tokens = self.llm.parse(
-                tools=self.trajectory.routed_tools(scheduled_step_id),
+                tools=tools,
                 process_id=self.process_id,
                 temperature=self.ablation.action_temperature,
                 seed=self.ablation.sampling_seed,
@@ -137,6 +155,7 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
             for index, tool_call in enumerate(tool_calls):
                 function = tool_call["function"]
                 function_name = function["name"]
+                self.llm.budget.record_tool(function_name)
                 arguments = function["arguments"]
                 action_node = tree_node()
                 action_node.node_type = "Action"
@@ -168,6 +187,7 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
                 input_node.father = now_node
                 now_node.children.append(input_node)
                 now_node = input_node
+                self._last_node = now_node
                 validation = self._validate_result(
                     scheduled_step_id,
                     call_id,
@@ -225,10 +245,5 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
                         "action model returned no structured tool call",
                     )
                 )
-            if (
-                now_node.get_depth() >= single_chain_max_step
-                and not now_node.is_terminal
-            ):
-                now_node.pruned = True
             if now_node.pruned or now_node.is_terminal:
                 return self._finish_chain(now_node)

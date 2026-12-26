@@ -336,6 +336,7 @@ class ProgressiveToolGraph:
                 continue
             candidates = build_dependency_candidates(
                 self.graph, step_id, hard_dependency_ids=hard_ids,
+                channels=self.ablation.channels,
                 new_state_ids=tuple(dict.fromkeys([
                     *new_state_ids,
                     *(edge.source_id for edge in self.graph.edges

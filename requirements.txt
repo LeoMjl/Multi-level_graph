@@ -1,4 +1,5 @@
 faiss-cpu
+httpx
 json-repair
 jsonschema
 matplotlib
@@ -10,4 +11,5 @@ rouge
 scikit-learn
 sentence-transformers
 tiktoken
+transformers
 umap-learn

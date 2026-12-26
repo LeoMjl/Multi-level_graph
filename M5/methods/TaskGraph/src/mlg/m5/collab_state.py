@@ -579,12 +579,12 @@ def _algorithm_sources_fingerprint() -> str:
     paths.extend([
         repository / "src" / "mlg" / "graph" / "__init__.py",
         repository / "src" / "mlg" / "graph" / "task_graph.py",
-        repository / "tools" / "run_m5_taskgraph_collab.py",
-        repository / "tools" / "set_m5_codex_isolation_acl.ps1",
+        repository / "run.py",
+        repository / "set_isolation_acl.ps1",
     ])
     digest = hashlib.sha256()
     for path in paths:
         label = path.relative_to(repository).as_posix()
         digest.update(label.encode("utf-8"))
-        digest.update(path.read_bytes() if path.is_file() else b"<missing>")
+        digest.update(path.read_bytes())
     return digest.hexdigest()

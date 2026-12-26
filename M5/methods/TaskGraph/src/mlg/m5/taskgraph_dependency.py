@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+from heapq import nsmallest
+from operator import mul
 from typing import Any
 
 from mlg.graph import EdgeType, Node, NodeStatus, TaskGraph
@@ -40,35 +42,37 @@ class PaperDependencyBuilder:
             node.node_id: _activity_features(node, target, self.config)
             for node in historical
         }
-        activity_ranked = sorted(
+        activity_ranked = nsmallest(
+            self.config.active_pool_limit,
             historical,
             key=lambda node: (
                 -activity[node.node_id]["score"],
                 node.node_id,
             ),
         )
-        activity_ranked = activity_ranked[:self.config.active_pool_limit]
         ref_active = {node.node_id for node in activity_ranked}
-        embedding_scores = {
-            node.node_id: _cosine(target_vector, source_vectors[node.node_id])
+        target_norm = _norm(target_vector)
+        semantic_scores = {
+            node.node_id: _cosine(target_vector, source_vectors[node.node_id], target_norm)
             for node in historical
         }
-        semantic_scores = dict(embedding_scores)
         insertion = {node_id: index for index, node_id in enumerate(graph.nodes)}
         stable = {
             node.node_id for node in historical if _same_state_key(node, target)
         }
-        semantic_ranked = sorted(
+        semantic_ranked = nsmallest(
+            self.config.semantic_top_k,
             (
                 (score, node_id) for node_id, score in semantic_scores.items()
                 if score >= self.config.semantic_threshold
             ),
             key=lambda item: (-item[0], insertion[item[1]], item[1]),
-        )[: self.config.semantic_top_k]
+        )
         semantic = {node_id for _, node_id in semantic_ranked} | stable
         final = structural | ref_active | semantic
+        target_terms = _terms(target_text)
         task_scores = {
-            node_id: _task_relevance(graph.nodes[node_id], target, target_text)
+            node_id: _task_relevance(graph.nodes[node_id], target, target_terms)
             for node_id in final
         }
         temporal_scores = {
@@ -200,12 +204,16 @@ class PaperDependencyBuilder:
         allowed = {str(item) for item in audit["Cfinal"]}
         details = {item["source_id"]: item for item in audit["candidate_details"]}
         created: list[dict[str, Any]] = []
+        connected = {
+            edge.source_id for edge in graph.edges
+            if edge.target_id == target_id and edge.edge_type == EdgeType.DEPENDENCY
+        }
         ordered = sorted(decisions, key=lambda item: (
             int(item.get("priority", 10**9)), str(item.get("source_id", "")),
         ))
         for decision in ordered:
             source_id = str(decision.get("source_id", ""))
-            if source_id not in allowed or graph.nodes[source_id].level.value == "L1":
+            if source_id in connected or source_id not in allowed or graph.nodes[source_id].level.value == "L1":
                 continue
             detail = details[source_id]
             metadata = {
@@ -223,27 +231,14 @@ class PaperDependencyBuilder:
                 "selection_phase": selection_phase,
                 "used_in_prompt": False,
             }
-            if _add_unique_dependency(graph, source_id, target_id, metadata):
-                created.append({"source_id": source_id, **metadata})
+            graph.add_edge(source_id, target_id, EdgeType.DEPENDENCY, metadata)
+            connected.add(source_id)
+            created.append({"source_id": source_id, **metadata})
         audit["created"] = created
         audit["judge"] = "model_relevance"
         audit["selection_phase"] = selection_phase
         graph.nodes[target_id].metadata["dependency_audit"] = _compact_audit(audit)
         return audit
-
-
-def _add_unique_dependency(
-    graph: TaskGraph, source_id: str, target_id: str, metadata: dict[str, Any],
-) -> bool:
-    if any(
-        edge.source_id == source_id
-        and edge.target_id == target_id
-        and edge.edge_type == EdgeType.DEPENDENCY
-        for edge in graph.edges
-    ):
-        return False
-    graph.add_edge(source_id, target_id, EdgeType.DEPENDENCY, metadata)
-    return True
 
 
 def _shares_non_root_scope(left: str, right: str) -> bool:
@@ -352,39 +347,15 @@ def _compact_audit(audit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _relation(source: Node, target: Node, target_text: str, semantic_score: float) -> str | None:
-    if _same_state_key(source, target):
-        return "variable_reference"
-    if _shared_entities(source, target):
-        return "entity_reference"
-    if _lexical_score(_node_text(source), target_text) > 0:
-        return "constraint_reference"
-    if semantic_score >= 0.5:
-        return "semantic_support"
-    return None
-
-
-def _confidence(source: Node, target: Node, target_text: str, semantic_score: float) -> float:
+def _task_relevance(source: Node, target: Node, target_terms: set[str]) -> float:
     if _same_state_key(source, target):
         return 1.0
-    entity_bonus = 0.95 if _shared_entities(source, target) else 0.0
-    return max(semantic_score, entity_bonus, _lexical_score(_node_text(source), target_text))
-
-
-def _task_relevance(source: Node, target: Node, target_text: str) -> float:
-    if _same_state_key(source, target):
-        return 1.0
-    shared = _shared_entities(source, target)
-    entity_total = len(
-        set(source.metadata.get("entities", []))
-        | set(target.metadata.get("entities", []))
-    )
-    entity_score = len(shared) / entity_total if entity_total else 0.0
-    return max(entity_score, _lexical_score(_node_text(source), target_text))
-
-
-def _shared_entities(left: Node, right: Node) -> set[str]:
-    return set(left.metadata.get("entities", [])) & set(right.metadata.get("entities", []))
+    left, right = set(source.metadata.get("entities", [])), set(target.metadata.get("entities", []))
+    entity_score = len(left & right) / len(left | right) if left and right else 0.0
+    terms = _terms(_node_text(source))
+    size = min(len(terms), len(target_terms))
+    lexical = len(terms & target_terms) / size if size else 0.0
+    return max(entity_score, lexical)
 
 
 def _same_state_key(left: Node, right: Node) -> bool:
@@ -409,26 +380,22 @@ def _node_text(node: Node) -> str:
     )
 
 
-def _lexical_score(left: str, right: str) -> float:
-    left_terms, right_terms = _terms(left), _terms(right)
-    if not left_terms or not right_terms:
-        return 0.0
-    return len(left_terms & right_terms) / min(len(left_terms), len(right_terms))
-
-
 def _terms(text: str) -> set[str]:
     compact = "".join(ch for ch in text.lower() if not ch.isspace())
     return {compact[index:index + 2] for index in range(max(0, len(compact) - 1))}
 
 
-def _cosine(left: list[float], right: list[float]) -> float:
+def _norm(vector: list[float]) -> float:
+    return sum(map(mul, vector, vector)) ** 0.5
+
+
+def _cosine(left: list[float], right: list[float], left_norm: float) -> float:
     if len(left) != len(right):
         raise ValueError(
             f"Embedding dimension mismatch: target={len(left)}, source={len(right)}"
         )
-    dot = sum(a * b for a, b in zip(left, right))
-    left_norm = sum(value * value for value in left) ** 0.5
-    right_norm = sum(value * value for value in right) ** 0.5
+    dot = sum(map(mul, left, right))
+    right_norm = _norm(right)
     return dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
 
 

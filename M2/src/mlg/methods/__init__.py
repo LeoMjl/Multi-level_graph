@@ -18,7 +18,10 @@ from mlg.methods.locomo_official import (
     OfficialLongContextMethod,
 )
 
+from mlg.methods.magma import MagmaMethod
+
 METHODS = {
+    "magma": MagmaMethod,
     "ours_full": OursFullMethod,
     "ours_wo_hier": OursWithoutHierarchyMethod,
     "ours_wo_mainline": OursWithoutMainlineMethod,

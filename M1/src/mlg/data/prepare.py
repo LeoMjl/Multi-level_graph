@@ -39,7 +39,6 @@ ADAPTERS: dict[str, Callable[[int], list[Episode]]] = {
 ADAPTER_VERSIONS = {
     "m2": "official-locomo-event-summarization-v1",
     "m3": "official-stabletoolbench-v1",
-    "m4": "m4-document-qa-v1",
 }
 
 EXPERIMENT_SOURCE_MANIFESTS = {
@@ -78,16 +77,6 @@ def prepare_experiment(experiment: str, limit: int = 0) -> list[dict]:
         experiments = [normalized]
     manifests = []
     for exp in experiments:
-        if exp == "m4":
-            from mlg.m4_data import prepare_m4_data
-
-            manifest = prepare_m4_data()
-            manifests.append({
-                "experiment": "m4",
-                "episode_count": int(manifest["quality"]["queries"]) + int(manifest["multihop_rag"]["queries"]),
-                **manifest,
-            })
-            continue
         adapter = ADAPTERS.get(exp) or LEGACY_ADAPTERS.get(exp)
         if adapter is None:
             raise ValueError(f"Unknown experiment {experiment}")
@@ -186,10 +175,6 @@ def experiment_data_quality(experiment: str, episodes: list[Episode]) -> dict:
 
 
 def load_prepared(experiment: str, limit: int = 0) -> list[Episode]:
-    if experiment.lower() == "m4":
-        raise RuntimeError(
-            "M4 uses shared document indexes; run scripts/run_m4_document_qa.py."
-        )
     path = PROCESSED_DIR / experiment.lower() / "episodes.jsonl"
     manifest_path = path.with_name("manifest.json")
     expected_version = ADAPTER_VERSIONS.get(experiment.lower())

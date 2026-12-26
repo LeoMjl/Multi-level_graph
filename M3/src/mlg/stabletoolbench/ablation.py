@@ -4,12 +4,18 @@ from dataclasses import asdict, dataclass
 
 
 ABLATION_PROTOCOL = "taskgraph_ablation_v1"
+CHANNELS = ("structural", "semantic", "activity")
+CHANNEL_MODES = {
+    f"{policy}_{name}": tuple(c for c in CHANNELS if (c == name) == (policy == "only"))
+    for name in CHANNELS for policy in ("only", "without")
+}
 ABLATION_MODES = (
     "full",
     "static_l3",
     "hard_dependency_only",
     "no_structured_l4",
     "flat_context",
+    *CHANNEL_MODES,
 )
 
 
@@ -42,6 +48,10 @@ class TaskGraphAblation:
         return self.mode == "hard_dependency_only"
 
     @property
+    def channels(self) -> tuple[str, ...]:
+        return () if self.hard_dependencies_only else CHANNEL_MODES.get(self.mode, CHANNELS)
+
+    @property
     def materialize_structured_l4(self) -> bool:
         return self.mode != "no_structured_l4"
 
@@ -53,6 +63,7 @@ class TaskGraphAblation:
         payload = asdict(self)
         payload.update({
             "protocol": ABLATION_PROTOCOL,
+            "channels": list(self.channels),
             "expansion_policy": (
                 "static_pre_execution"
                 if self.expand_all_l3_before_execution
@@ -61,6 +72,7 @@ class TaskGraphAblation:
             "dependency_policy": (
                 "explicit_hard_only"
                 if self.hard_dependencies_only
+                else "channel_union_then_agent_filter" if self.mode in CHANNEL_MODES
                 else "three_channel_union_then_agent_filter"
             ),
             "structured_l4": self.materialize_structured_l4,

@@ -1,20 +1,23 @@
-# M2 Running Instructions
+# LoCoMo
 
-Open PowerShell in the `M2` directory, install the shared dependencies, and prepare the dataset:
+Run the commands from `M2`. The evaluation covers 20 speaker targets from 10 conversations. TaskGraph builds a shared graph for each conversation before selecting the target speaker. The graph links events to the utterances that support them.
+
+## Prepare and run
+
+Set `DEEPSEEK_API_KEY` for the reader and judge. The model profiles in `model_config.example.json` specify the endpoints and credential variables. Live generation and judging incur provider charges.
 
 ```powershell
-python -m pip install -r ..\requirements.txt
 python run.py fetch
 python run.py prepare
-python run.py run --model-config model_config.example.json
+python run.py run --model-config model_config.example.json --model-profiles deepseek_v4_flash --judge-profile fixed_judge --methods ours_full --seeds 0 --run-dir results/locomo
 ```
 
-Use `--limit` to restrict the number of samples, `--methods` to select methods, and
-`--run-dir` to choose the output directory:
+The reader follows the speaker timeline and cites event IDs. The selection rule retains events supported by evidence in the opening quarter of a session or by the target speaker's first cited turn in the first half. The full timeline is eligible when no event meets either criterion across the conversation.
+
+## Verify a complete run locally
 
 ```powershell
-python run.py run --model-config model_config.example.json --methods ours --limit 20 --run-dir results
+python scripts/check_fact_p.py results/locomo/metrics.jsonl
 ```
 
-Configure the model endpoint, model name, and API-key environment variable in
-`model_config.example.json`.
+The check reconstructs the six quality metrics and mean reader token count from the saved predictions and judge traces. It compares each metric with the strongest value in [the baseline table](scripts/locomo_baselines.csv). Graph construction is counted once per conversation.

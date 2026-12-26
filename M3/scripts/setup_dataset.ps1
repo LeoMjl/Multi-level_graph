@@ -9,10 +9,10 @@ $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $expectedCommit = "aa4ed9f4737ad98bd706663f01d63623c3427812"
 if (-not $OfficialRoot) {
-    $OfficialRoot = Join-Path $projectRoot "data\stabletoolbench"
+    $OfficialRoot = Join-Path $projectRoot "data\raw\repos\stabletoolbench\repository"
 }
 if (-not $ToolRoot) {
-    $ToolRoot = Join-Path $projectRoot "data\official_query_tools"
+    $ToolRoot = Join-Path $projectRoot "data\raw\repos\stabletoolbench\official_query_tools"
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $OfficialRoot ".git"))) {

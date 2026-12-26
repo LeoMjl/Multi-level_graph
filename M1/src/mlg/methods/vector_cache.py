@@ -9,9 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from mlg.config import RuntimeConfig
+
+
+def _numpy():
+    """Load NumPy only for dense-vector cache operations."""
+    import numpy as np
+
+    return np
 
 
 VECTOR_CACHE_SCHEMA = "mlg-vector-index-v1"
@@ -83,6 +88,7 @@ def load_vector_cache(spec: VectorCacheSpec) -> tuple[Any | None, dict[str, Any]
             })
         return None, metadata
     try:
+        np = _numpy()
         stored = json.loads(metadata_path.read_text(encoding="utf-8"))
         if stored.get("descriptor") != spec.descriptor:
             raise ValueError("cache descriptor mismatch")
@@ -115,6 +121,7 @@ def persist_vector_cache(
     vectors: Any,
     prior_metadata: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
+    np = _numpy()
     array = np.asarray(vectors, dtype=np.float32)
     if array.ndim != 2 or array.shape[0] != int(spec.descriptor["unit_count"]):
         raise ValueError(
@@ -181,6 +188,7 @@ def load_partial_vector_cache(spec: VectorCacheSpec) -> tuple[int, int, dict[str
         return 0, 0, {}
     if not partial_vectors.is_file() or not partial_metadata.is_file():
         raise ValueError("partial vector cache is missing vectors or metadata")
+    np = _numpy()
     stored = json.loads(partial_metadata.read_text(encoding="utf-8"))
     if stored.get("schema") != VECTOR_CACHE_PARTIAL_SCHEMA:
         raise ValueError("partial vector cache schema mismatch")
@@ -225,6 +233,7 @@ def persist_vector_cache_batch(
     """Checkpoint one sequential embedding batch for crash-safe resume."""
     if not spec.enabled:
         raise ValueError("partial vector persistence requires an enabled cache")
+    np = _numpy()
     batch = np.asarray(batch_vectors, dtype=np.float32)
     if batch.ndim != 2 or batch.shape[0] <= 0 or batch.shape[1] <= 0:
         raise ValueError(f"invalid embedding batch shape: {tuple(batch.shape)}")
@@ -296,6 +305,7 @@ def finalize_partial_vector_cache(
     prior_metadata: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Atomically promote a fully checkpointed partial index to the final cache."""
+    np = _numpy()
     completed, dimension, stored = load_partial_vector_cache(spec)
     total = int(spec.descriptor["unit_count"])
     if completed != total:
@@ -342,6 +352,7 @@ def finalize_partial_vector_cache(
 
 
 def rank_vectors(query_vector: list[float], vectors: Any, *, k: int) -> list[tuple[float, int]]:
+    np = _numpy()
     matrix = np.asarray(vectors, dtype=np.float32)
     query = np.asarray(query_vector, dtype=np.float32)
     if matrix.ndim != 2 or query.ndim != 1 or matrix.shape[1] != query.shape[0]:

@@ -6,6 +6,8 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .runtime/
+/third_party/MAGMA/
+/tmp/
 
 # Local manuscript and figure material
 /image/
@@ -29,6 +31,7 @@ __pycache__/
 
 # Local datasets and generated tables
 *.csv
+!M2/scripts/locomo_baselines.csv
 *.tsv
 *.parquet
 *.arrow
@@ -59,7 +62,10 @@ M5/methods/*/work/
 /M5/artifacts/
 
 # Local validation and unpublished materials
-/M3/tests/
-/M5/tests/
+/TKDE/
+/ACL/
+/output/
+/outputs/
+/M5/replications/
 /paper/
 /实验产物/

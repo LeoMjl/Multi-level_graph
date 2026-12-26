@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from mlg.graph import EdgeType, Node, NodeLevel, NodeStatus, TaskGraph
+from mlg.stabletoolbench.ablation import CHANNELS
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,7 @@ def build_dependency_candidates(
     semantic_scores: Mapping[str, float] | None = None,
     config: DependencyConfig | None = None,
     new_state_ids: tuple[str, ...] | list[str] = (),
+    channels: tuple[str, ...] = CHANNELS,
 ) -> DependencyCandidates:
     """Build deduplicated ``hard union Vc union Cdep union Vr`` candidates.
 
@@ -118,6 +120,8 @@ def build_dependency_candidates(
     """
 
     policy = config or DependencyConfig()
+    if not set(channels).issubset(CHANNELS):
+        raise ValueError(f"Unknown dependency channel in {channels}")
     target = _require_node(graph, target_id)
     hard = _validated_hard(graph, target_id, hard_dependency_ids)
     history = _eligible_history(graph, target_id, policy)
@@ -131,34 +135,43 @@ def build_dependency_candidates(
             history_ids.add(node_id)
     current_turn = max([target.turn_index, *(n.turn_index for n in history)])
     provided = semantic_scores is not None
+    use_semantic = "semantic" in channels
+    target_terms = _node_terms(target) if use_semantic and not provided else Counter()
+    target_norm = _norm(target_terms)
     scores = {
         node.node_id: _safe_score(semantic_scores.get(node.node_id, 0.0))
-        if provided else _sparse_cosine(node, target)
+        if provided else _sparse_cosine(node, target_terms, target_norm)
         for node in history
-    }
+    } if use_semantic else {}
     structural = {
         node.node_id for node in history
         if current_turn - node.turn_index <= policy.window_turns
         and _paths_overlap(node.path, target.path, policy.min_shared_path_depth)
-    }
-    structural.update(hard)  # Explicit plan relations are structural candidates.
+    } if "structural" in channels else set()
+    # Hard plan dependencies survive all optional recall ablations.
+    structural.update(hard)
     semantic = {
         node.node_id for node in history
         if scores[node.node_id] >= policy.semantic_threshold
-    }
-    ref_counts = {node.node_id: _reference_count(graph, node.node_id) for node in history}
+    } if use_semantic else set()
+    diagnostic_ids = list(dict.fromkeys([*hard, *(node.node_id for node in history)]))
+    ref_counts = Counter(
+        edge.source_id for edge in graph.edges if edge.edge_type == EdgeType.DEPENDENCY
+    )
+    for node_id in diagnostic_ids:
+        ref_counts[node_id] = max(ref_counts[node_id], _declared_references(graph.nodes[node_id]))
     referenced = {
         node.node_id for node in history
         if ref_counts[node.node_id] >= policy.reference_threshold
         or node.status == NodeStatus.ACTIVE
-    }
+    } if "activity" in channels else set()
     fused = structural | referenced | semantic
     insertion = {node_id: index for index, node_id in enumerate(graph.nodes)}
     ranked = sorted(
         fused - set(hard),
         key=lambda node_id: (
             -scores.get(node_id, 0.0),
-            -ref_counts.get(node_id, 0),
+            -ref_counts[node_id] if "activity" in channels else 0,
             -graph.nodes[node_id].turn_index,
             insertion[node_id],
             node_id,
@@ -166,7 +179,6 @@ def build_dependency_candidates(
     )[: policy.max_candidates]
     selected = tuple(hard) + tuple(ranked)
     selected_set = set(selected)
-    diagnostic_ids = list(dict.fromkeys([*hard, *(node.node_id for node in history)]))
     diagnostics = tuple(
         CandidateDiagnostic(
             node_id=node_id,
@@ -175,7 +187,7 @@ def build_dependency_candidates(
             semantic=node_id in semantic,
             referenced_or_active=node_id in referenced,
             semantic_score=scores.get(node_id, 0.0),
-            ref_count=ref_counts.get(node_id, _reference_count(graph, node_id)),
+            ref_count=ref_counts[node_id],
             turn_distance=max(0, target.turn_index - graph.nodes[node_id].turn_index),
             selected=node_id in selected_set,
         )
@@ -190,7 +202,8 @@ def build_dependency_candidates(
         fusion_pool=tuple(hard) + _graph_order(graph, fused - set(hard)),
         fused_candidates=selected,
         diagnostics=diagnostics,
-        semantic_backend="provided" if provided else "deterministic_sparse_cosine_v1",
+        semantic_backend=("disabled_by_ablation" if not use_semantic else
+                          "provided" if provided else "deterministic_sparse_cosine_v1"),
     )
 
 
@@ -332,17 +345,11 @@ def _paths_overlap(left: str, right: str, minimum_depth: int) -> bool:
     return shared >= minimum_depth
 
 
-def _reference_count(graph: TaskGraph, node_id: str) -> int:
-    explicit = graph.nodes[node_id].metadata.get("ref_count", 0)
+def _declared_references(node: Node) -> int:
     try:
-        explicit_count = max(0, int(explicit))
-    except (TypeError, ValueError):
-        explicit_count = 0
-    edge_count = sum(
-        edge.source_id == node_id and edge.edge_type == EdgeType.DEPENDENCY
-        for edge in graph.edges
-    )
-    return max(explicit_count, edge_count)
+        return int(node.metadata.get("ref_count", 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _node_terms(node: Node) -> Counter[str]:
@@ -357,15 +364,16 @@ def _node_terms(node: Node) -> Counter[str]:
     return Counter(terms)
 
 
-def _sparse_cosine(left: Node, right: Node) -> float:
-    left_terms, right_terms = _node_terms(left), _node_terms(right)
-    if not left_terms or not right_terms:
+def _norm(terms: Counter[str]) -> float:
+    return math.sqrt(sum(value * value for value in terms.values()))
+
+
+def _sparse_cosine(left: Node, right_terms: Counter[str], right_norm: float) -> float:
+    left_terms = _node_terms(left)
+    if not left_terms or not right_norm:
         return 0.0
-    common = left_terms.keys() & right_terms.keys()
-    numerator = sum(left_terms[key] * right_terms[key] for key in common)
-    left_norm = math.sqrt(sum(value * value for value in left_terms.values()))
-    right_norm = math.sqrt(sum(value * value for value in right_terms.values()))
-    return numerator / (left_norm * right_norm)
+    numerator = sum(count * right_terms.get(key, 0) for key, count in left_terms.items())
+    return numerator / (_norm(left_terms) * right_norm) if numerator else 0.0
 
 
 def _safe_score(value: object) -> float:

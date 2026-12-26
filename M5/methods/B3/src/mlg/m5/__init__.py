@@ -1,12 +1,7 @@
-"""M5 controlled long-form generation harness with lazy public imports."""
+"""Method settings and import path for the common baseline runtime."""
+from pathlib import Path
 
-from typing import Any
-
-__all__ = ["M5RunConfig", "run_conditions"]
-
-
-def __getattr__(name: str) -> Any:
-    if name in __all__:
-        from mlg.m5.harness import M5RunConfig, run_conditions
-        return {"M5RunConfig": M5RunConfig, "run_conditions": run_conditions}[name]
-    raise AttributeError(name)
+CONDITION = "flat_vector_rag"
+MAX_HAN = 3500
+METHOD_ROOT = Path(__file__).resolve().parents[3]
+__path__.append(str(METHOD_ROOT.parent / "shared" / "src" / "mlg" / "m5"))

@@ -97,12 +97,15 @@ class FormalIsolationEvidence:
 
 
 def permission_profile_config_args() -> tuple[str, ...]:
+    # Elevated Windows requires root read access; deny the experiment directly.
+    experiment_root = Path(__file__).resolve().parents[6]
     history_denies = ",".join(
         json.dumps(path.as_posix()) + '="deny"' for path in codex_history_profile_paths()
     )
     filesystem = (
-        '{":root"="deny",":minimal"="read",'
+        '{":root"="read",":minimal"="read",'
         '":workspace_roots"={"."="read"},'
+        + json.dumps(experiment_root.as_posix()) + '="deny",'
         '":tmpdir"="deny",":slash_tmp"="deny",' + history_denies + '}'
     )
     return (
@@ -193,7 +196,11 @@ def formal_isolation_preflight(
     )
     payload = _last_json_object(completed.stdout or "")
     if completed.returncode != 0 or payload is None:
-        raise FormalIsolationError("Codex sandbox probe failed or returned ambiguous output")
+        detail = (completed.stdout or "").strip()[-2000:]
+        raise FormalIsolationError(
+            f"Codex sandbox probe failed or returned ambiguous output "
+            f"(exit={completed.returncode}): {detail}"
+        )
     identity = str(payload.get("identity", "")).casefold()
     denied = payload.get("forbidden_readable")
     if not identity.endswith("\\codexsandboxoffline"):
@@ -235,7 +242,13 @@ def _verify_acl_denies(forbidden: Sequence[Path]) -> int:
         "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
         "$ErrorActionPreference='Stop';"
         "$names=@('CodexSandboxOffline','CodexSandboxOnline');"
-        "$sids=@($names|ForEach-Object{(Get-LocalUser -Name $_).SID.Value});"
+        "$sids=@($names|ForEach-Object{"
+        "([System.Security.Principal.NTAccount]::new([Environment]::MachineName,$_)).Translate("
+        "[System.Security.Principal.SecurityIdentifier]).Value});"
+        "if($sids.Count -ne 2 -or "
+        "@($sids|Where-Object{[string]::IsNullOrWhiteSpace($_)}).Count -ne 0 -or "
+        "@($sids|Select-Object -Unique).Count -ne 2)"
+        "{throw 'M5 sandbox account SID resolution failed'};"
         f"$paths=@({paths});"
         "$results=@($paths|ForEach-Object{"
         "$path=$_;$deny=@((Get-Acl -LiteralPath $path).Access|"
@@ -256,6 +269,16 @@ def _verify_acl_denies(forbidden: Sequence[Path]) -> int:
         stderr=subprocess.STDOUT, timeout=60, check=False,
     )
     payload = _last_json_object(completed.stdout or "")
+    sids = payload.get("sids") if payload else None
+    if (
+        not isinstance(sids, list)
+        or len(sids) != 2
+        or any(not isinstance(sid, str) or not sid.strip() for sid in sids)
+        or len(set(sids)) != 2
+    ):
+        raise FormalIsolationError(
+            "M5 sandbox account SID resolution could not be verified"
+        )
     results = payload.get("results") if payload else None
     if (
         completed.returncode != 0
@@ -265,7 +288,7 @@ def _verify_acl_denies(forbidden: Sequence[Path]) -> int:
         or any(not isinstance(row, dict) for row in results)
     ):
         raise FormalIsolationError(
-            "M5 sandbox deny ACLs are missing; run set_m5_codex_isolation_acl.ps1 Apply"
+            "M5 sandbox deny ACLs are missing; run methods/TaskGraph/set_isolation_acl.ps1 -Action Apply"
         )
     return len(results)
 

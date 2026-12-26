@@ -20,7 +20,9 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--limit", type=int, default=0)
     run = commands.add_parser("run", help="Run the project methods")
     run.add_argument("--methods", default="ours_full,atomic_rag,bounded_context")
-    run.add_argument("--limit", type=int, default=0)
+    subset = run.add_mutually_exclusive_group()
+    subset.add_argument("--limit", type=int, default=0)
+    subset.add_argument("--episode-ids", nargs="+", help="Run a fixed diagnostic subset in this order")
     run.add_argument("--seeds", default="1")
     run.add_argument("--model-config", type=Path)
     run.add_argument("--model-profiles", default="")
@@ -43,6 +45,7 @@ def main(argv: list[str] | None = None) -> None:
         experiments=["m1"],
         methods=[item.strip() for item in args.methods.split(",") if item.strip()],
         limit=args.limit,
+        episode_ids=args.episode_ids,
         seeds=[int(item.strip()) for item in args.seeds.split(",") if item.strip()],
         model_config=args.model_config,
         model_profiles=[item.strip() for item in args.model_profiles.split(",") if item.strip()] or None,

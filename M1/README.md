@@ -1,28 +1,33 @@
-# M1 Running Instructions
+# LongMemEval-V2-Text
 
-Open PowerShell in the `M1` directory, install the shared dependencies, and prepare the dataset:
+Run the following commands from `M1`. The graph builder reads ordered history turns and writes one graph per history. The routed reader validates the source history and graph counts before retrieving evidence for each question.
+
+## Prepare histories and freeze the graphs
 
 ```powershell
-python -m pip install -r ..\requirements.txt
+$env:PYTHONPATH = (Resolve-Path src).Path
 python run.py fetch
 python run.py prepare
-python run.py run --model-config model_config.example.json
+python scripts/freeze_graphs.py
 ```
 
-Use `--limit` to restrict the number of samples, `--methods` to select methods, and
-`--run-dir` to choose the output directory:
+The graph builder writes to `results/dynamic_pair_luna/graphs`. It validates existing graphs on repeat runs. Keep each graph together with its metadata file.
+
+## Run the reader
+
+Set `WORKFLOW_ENCODER` to the local English BGE small model directory used by the workflow retriever. Set `DASHSCOPE_API_KEY` for live requests. The following command builds prompts for all three splits, requests answers and scores the responses. Model requests incur provider charges.
 
 ```powershell
-python run.py run --model-config model_config.example.json --methods ours --limit 20 --run-dir results
+python scripts/run_transition_flash.py results/routed dynamic static procedure --routed --thinking --recover
 ```
 
-Run the official baselines:
+Use `--prepare-only` to build prompts locally. The reader routes by question text. When reasoning exhausts the output limit and returns an empty answer, recovery makes one direct request. Accounting includes both requests.
+
+## Score saved answers
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/setup_dataset.ps1 -SkipScreenshots
-powershell -ExecutionPolicy Bypass -File scripts/run_official_baselines.ps1 `
-  -Method no_retrieval,rag_query_to_slice_text,agentrunbook_r_text -TextOnly
+python scripts/run_transition_flash.py results/routed dynamic static procedure --routed --thinking --recover --offline
+python scripts/audit_transition_flash.py results/routed/dynamic results/routed/static results/routed/procedure
 ```
 
-Configure the model endpoint, model name, and API-key environment variable in
-`model_config.example.json`.
+The audit checks each answer against the official evaluator and the corresponding raw question. The general experiment runner exposes the methods and model profile options through `python run.py run --help`.

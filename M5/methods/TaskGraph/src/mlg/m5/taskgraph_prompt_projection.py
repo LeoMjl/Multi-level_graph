@@ -127,13 +127,15 @@ def deduplicate_blocks(
 ) -> list[ProjectedMemoryBlock]:
     """Collapse exact, near-identical, and same-chapter summary/result overlap."""
     kept: list[ProjectedMemoryBlock] = []
+    features = {block.text: _normalized_body(block.text) for block in blocks}
+    shingles = {body: _shingles(body) for body in set(features.values())}
     for candidate in blocks:
         duplicate_index = next(
             (
                 index
                 for index, prior in enumerate(kept)
                 if _hierarchical_duplicate(prior, candidate)
-                or _textually_duplicate(prior.text, candidate.text)
+                or _textually_duplicate(features[prior.text], features[candidate.text], shingles)
             ),
             None,
         )
@@ -156,13 +158,24 @@ def pack_projected_memory(
     """Pack whole blocks in priority order without ever exceeding the budget."""
     if token_budget < 0:
         raise ValueError("token_budget must be non-negative")
-    selected: list[ProjectedMemoryBlock] = []
-    for index, block in enumerate(blocks):
-        trial = "\n\n".join(item.text for item in (*selected, block))
-        if count_tokens(trial) > token_budget:
-            return _packed(selected, len(blocks) - index)
-        selected.append(block)
-    return _packed(selected, 0)
+    # Projected blocks are nonempty prose separated by blank lines. Measure
+    # complete prefixes so boundary tokens count exactly as in the writer input.
+    lo, hi = 0, len(blocks)
+    best = PackedMemory("", (), 0, hi)
+    if not blocks or not token_budget:
+        return best
+    full = _packed(blocks, 0)
+    if full.memory_tokens <= token_budget:
+        return full
+    hi -= 1
+    while lo < hi:
+        end = (lo + hi + 1) // 2
+        trial = _packed(blocks[:end], len(blocks) - end)
+        if trial.memory_tokens <= token_budget:
+            lo, best = end, trial
+        else:
+            hi = end - 1
+    return best
 
 
 def build_projected_writer_prompts(
@@ -263,8 +276,7 @@ def _hierarchical_duplicate(
     )
 
 
-def _textually_duplicate(left: str, right: str) -> bool:
-    a, b = _normalized_body(left), _normalized_body(right)
+def _textually_duplicate(a: str, b: str, shingles: dict[str, set[str]]) -> bool:
     if not a or not b:
         return False
     if a == b:
@@ -272,9 +284,11 @@ def _textually_duplicate(left: str, right: str) -> bool:
     shorter, longer = sorted((a, b), key=len)
     if len(shorter) >= 8 and shorter in longer:
         return True
-    shingles_a, shingles_b = _shingles(a), _shingles(b)
-    union = shingles_a | shingles_b
-    return bool(union) and len(shingles_a & shingles_b) / len(union) >= 0.72
+    left, right = shingles[a], shingles[b]
+    if min(len(left), len(right)) < 0.72 * max(len(left), len(right)):
+        return False
+    shared = len(left & right)
+    return shared / (len(left) + len(right) - shared) >= 0.72
 
 
 def _normalized_body(text: str) -> str:

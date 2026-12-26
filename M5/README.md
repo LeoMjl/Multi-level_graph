@@ -1,4 +1,10 @@
-# M5 Running Instructions
+# Long-form generation
+
+The agent reads the released outline, selects evidence, writes a chapter and updates
+story state. Each complete run covers 320 chapters. TaskGraph selects from the preceding
+history with a 12-chapter structural window, a semantic top-128 pool and an activity
+pool of 100. The judge receives at most 192 candidates. The writer receives complete
+prose blocks in priority order within a 12,000-token memory budget.
 
 Install the dependencies from the repository root:
 
@@ -12,6 +18,10 @@ Enter the `M5` directory and configure isolation permissions for the Codex write
 Set-Location M5
 powershell -ExecutionPolicy Bypass -File methods/TaskGraph/set_isolation_acl.ps1 -Action Apply
 ```
+
+Use separate run directories for independent generations. The controller checks the
+source fingerprint and run settings on resume. A different fingerprint requires a
+fresh directory.
 
 Run the six experimental conditions:
 

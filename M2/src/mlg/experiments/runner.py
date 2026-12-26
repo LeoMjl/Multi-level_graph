@@ -101,11 +101,6 @@ def run_suite(
                 "Formal M3 runs use scripts/run_m3_toolbench_official.* so "
                 "StableToolBench inference and evaluation stay inside the pinned upstream harness."
             )
-        if experiment == "m4" and not fake_llm:
-            raise RuntimeError(
-                "Formal M4 runs use scripts/run_m4_document_qa.py so QuALITY and "
-                "MultiHop-RAG share one auditable document index per dataset."
-            )
         # Fake mode is a pipeline smoke test, not an evaluation of real benchmark
         # data. Keeping it on compact fixtures prevents 100-trajectory M1 histories
         # from making unit tests look like formal runs and avoids pseudo-scoring the
@@ -132,12 +127,6 @@ def run_suite(
             )
         elif experiment == "m3":
             protocol_manifests[experiment] = validate_m3_protocol(
-                episodes,
-                fake_llm=fake_llm,
-                limit=limit or (len(episode_ids) if episode_ids else 0),
-            )
-        elif experiment == "m4":
-            protocol_manifests[experiment] = validate_m4_protocol(
                 episodes,
                 fake_llm=fake_llm,
                 limit=limit or (len(episode_ids) if episode_ids else 0),
@@ -565,24 +554,6 @@ def validate_m3_protocol(
     }
 
 
-def validate_m4_protocol(
-    episodes: list[Episode],
-    *,
-    fake_llm: bool,
-    limit: int,
-) -> dict:
-    if not fake_llm:
-        raise RuntimeError("Formal M4 validation is owned by scripts/run_m4_document_qa.py")
-    return {
-        "status": "smoke",
-        "formal_eligible": False,
-        "dataset": "synthetic-document-qa",
-        "sample_count": len(episodes),
-        "formal_datasets": ["QuALITY-v1.0.1-dev", "MultiHop-RAG"],
-        "execution_harness": "scripts/run_m4_document_qa.py",
-    }
-
-
 def validate_m2_runtime(
     method_runtime: RuntimeConfig,
     judge_runtime: RuntimeConfig,
@@ -693,24 +664,6 @@ def smoke_episodes(experiment: str, limit: int) -> list[Episode]:
                             "optional_parameters": [],
                         }],
                     },
-                )
-            )
-        elif experiment == "m4":
-            episodes.append(
-                Episode(
-                    episode_id=f"smoke_m4_{idx}",
-                    dataset="SmokeDocumentQA",
-                    split="smoke",
-                    history=[
-                        Message(
-                            role="system",
-                            content="Document: France's capital city is Paris.",
-                            turn_index=0,
-                        )
-                    ],
-                    query="What is the capital of France?",
-                    answers=["Paris"],
-                    metadata={"query_id": str(idx), "task_type": "document_qa"},
                 )
             )
         elif experiment == "exp3":

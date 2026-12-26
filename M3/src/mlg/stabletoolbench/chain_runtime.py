@@ -147,9 +147,6 @@ class StateDrivenCognitionMixin:
 
     def _prune_context(self, step_id: str):
         if self.ablation.flat_action_context:
-            packed = self.trajectory.render(
-                max_chars=self.ablation.action_context_chars,
-            )
             self.pruning_trace.append({
                 "step_id": step_id,
                 "status": "disabled_by_flat_context_ablation",
@@ -157,8 +154,6 @@ class StateDrivenCognitionMixin:
                 "kept_node_ids": [],
                 "tokens": 0,
                 "raw_response": "",
-                "packed_context": packed,
-                "packed_chars": len(packed),
                 "context_mode": "chronological_flat_history",
             })
             return set()
@@ -175,12 +170,6 @@ class StateDrivenCognitionMixin:
         self.query_count += 1
         self.pruner_tokens += total_tokens
         trace["step_id"] = step_id
-        if keep_ids is not None:
-            trace["packed_context"] = self.trajectory.render(
-                max_chars=6000,
-                keep_node_ids=keep_ids,
-            )
-            trace["packed_chars"] = len(trace["packed_context"])
         self.pruning_trace.append(trace)
         return keep_ids
 

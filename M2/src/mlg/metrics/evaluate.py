@@ -21,8 +21,6 @@ from mlg.schemas import Episode, MetricRecord, Prediction
 from mlg.experiments.registry import experiment_role
 
 
-# exp3 is a legacy MirrorAPI response-generation diagnostic. M4 uses the
-# upstream StableToolBench harness and never reuses these local indicators.
 EXP3_AUXILIARY_METRICS = ["tool_name_match_rate", "latency_ms"]
 
 
@@ -113,14 +111,6 @@ def evaluate_prediction(
             raise RuntimeError(
                 "M3 must be scored by the official StableToolEval/FAC harness; "
                 "project-local per-query metrics are intentionally disabled."
-            )
-    elif exp == "m4":
-        if episode.dataset.startswith("Smoke"):
-            extra["smoke_only"] = True
-        else:
-            raise RuntimeError(
-                "M4 must be scored by the official StableToolEval/FAC harness; "
-                "project-local per-episode metrics are intentionally disabled."
             )
     elif exp == "a1":
         metrics = {

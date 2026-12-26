@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -39,7 +40,8 @@ class Node:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
+        data = vars(self).copy()
+        data["metadata"] = deepcopy(self.metadata)
         data["level"] = self.level.value
         data["status"] = self.status.value
         return data

@@ -1206,6 +1206,7 @@ def _lexical_and_scope_indices(
     index: GraphMemoryIndex,
     *,
     limit: int = 12,
+    positions: list[int] | None = None,
 ) -> tuple[list[int], list[int], dict[str, str]]:
     """Rank lexical candidates and scope representatives in one index scan."""
     anchors = profile["quoted_anchors"]
@@ -1216,7 +1217,8 @@ def _lexical_and_scope_indices(
     best_scope: dict[str, tuple[float, int]] = {}
     best_structural_scope: dict[str, tuple[float, int]] = {}
     best_primary_scope: dict[str, tuple[float, int]] = {}
-    for idx, view in enumerate(index.search_views):
+    for idx in range(len(index.search_views)) if positions is None else positions:
+        view = index.search_views[idx]
         phrase_matches = {
             phrase: _contains_phrase_in_lower(view, phrase)
             for phrase in phrases
@@ -1852,44 +1854,81 @@ def _query_coverage_ledger(
     }
 
 
-def retrieve_longmemeval_graph_context(
+@dataclass
+class LongmemCandidatePool:
+    """One query's reusable hybrid candidates before trajectory selection."""
+
+    graph: TaskGraph
+    index: GraphMemoryIndex
+    query: str
+    query_profile: dict
+    metadata: dict
+    candidate_rows: list[dict] = field(default_factory=list)
+    dense_indices: list[int] = field(default_factory=list)
+    scores: list[float] = field(default_factory=list)
+    lexical_indices: list[int] = field(default_factory=list)
+    scope_indices: list[int] = field(default_factory=list)
+
+
+def prepare_longmemeval_candidates(
     graph: TaskGraph,
     query: str,
     index: GraphMemoryIndex,
     *,
-    method: Method,
+    method: Method | None = None,
     k: int = 10,
     question_metadata: dict | None = None,
-) -> tuple[list[str], dict]:
-    """Two-level retrieval: select trajectories, then expand evidence within them."""
+    query_embedding: list[float] | None = None,
+    candidate_mode: str = "hybrid",
+    lexical_limit: int = 12,
+    lexical_positions: list[int] | None = None,
+) -> LongmemCandidatePool:
+    """Prepare candidates once, optionally using only lexical/scope matching."""
+    if candidate_mode not in {"hybrid", "lexical_scope"}:
+        raise ValueError(f"unknown LongMemEval candidate mode: {candidate_mode}")
+    if isinstance(lexical_limit, bool) or not isinstance(lexical_limit, int) or lexical_limit <= 0:
+        raise ValueError("lexical_limit must be a positive integer")
+    if candidate_mode == "lexical_scope" and (method is not None or query_embedding is not None):
+        raise ValueError("lexical_scope mode does not accept an embedding method or vector")
     query_profile = analyze_longmemeval_query(query, question_metadata)
     retrieval_query = query_profile["retrieval_query"]
     metadata = {
         "candidate_count": len(index.node_ids),
-        "indexed_embedding_count": vector_count(index.embeddings),
+        "indexed_embedding_count": 0 if candidate_mode == "lexical_scope" else vector_count(index.embeddings),
         "retrieval": "two_level_fragment_to_state_graph_retrieval",
         "query_profile": query_profile,
         "phase_applicability": {"memory_build": True, "memory_query": True, "reader_generation": True},
     }
-    if index.build_error:
+    pool = LongmemCandidatePool(graph, index, query, query_profile, metadata)
+    if index.build_error and candidate_mode == "hybrid":
         metadata.update({"retrieval": "failed", "error": index.build_error})
-        return [], metadata
+        return pool
 
     dense_indices: list[int] = []
     scores: list[float] = []
+    ranked: list[tuple[float, int]] = []
     dense_limit = min(len(index.node_ids), max(k * 4, 40))
-    if vector_count(index.embeddings):
-        query_vectors = method.embed_texts([retrieval_query], phase="memory_query")
+    if candidate_mode == "lexical_scope":
+        metadata["retrieval"] = "two_level_lexical_scope_to_state_graph_retrieval"
+        metadata["candidate_mode"] = "lexical_scope"
+    elif vector_count(index.embeddings):
+        if query_embedding is not None:
+            query_vectors = [query_embedding]
+        elif method is not None:
+            query_vectors = method.embed_texts([retrieval_query], phase="memory_query")
+        else:
+            metadata.update({"retrieval": "failed", "error": "query embedding or embedding method is required"})
+            return pool
         if len(query_vectors) != 1:
             metadata.update({
                 "retrieval": "failed",
-                "error": method._last_embedding_error or "query embedding returned no vector",
+                "error": getattr(method, "_last_embedding_error", "") or "query embedding returned no vector",
             })
-            return [], metadata
+            return pool
         ranked = rank_vectors(query_vectors[0], index.embeddings, k=dense_limit)
         scores = [score for score, _ in ranked]
         dense_indices = [idx for _, idx in ranked]
-    elif method.fake_llm:
+    elif method is not None and method.fake_llm:
         query_terms = set(_discriminative_query_terms(query_profile))
         ranked = sorted(
             (
@@ -1904,11 +1943,13 @@ def retrieve_longmemeval_graph_context(
         metadata["retrieval"] = "fake_two_level_fragment_to_state_graph_retrieval"
     else:
         metadata.update({"retrieval": "failed", "error": "graph memory vector index is empty"})
-        return [], metadata
+        return pool
 
     lexical_indices, scope_indices, scope_match_modes = _lexical_and_scope_indices(
         query_profile,
         index,
+        limit=lexical_limit,
+        positions=lexical_positions,
     )
     query_profile["scope_match_modes"] = scope_match_modes
     candidate_indices = list(dict.fromkeys(scope_indices + lexical_indices + dense_indices))
@@ -1945,6 +1986,40 @@ def retrieve_longmemeval_graph_context(
             ],
             "term_hits": sum(term in view for term in terms),
         })
+
+    pool.candidate_rows = candidate_rows
+    pool.dense_indices = dense_indices
+    pool.scores = scores
+    pool.lexical_indices = lexical_indices
+    pool.scope_indices = scope_indices
+    return pool
+
+
+def retrieve_longmemeval_graph_context(
+    graph: TaskGraph,
+    query: str,
+    index: GraphMemoryIndex,
+    *,
+    method: Method | None = None,
+    k: int = 10,
+    question_metadata: dict | None = None,
+    prepared_candidates: LongmemCandidatePool | None = None,
+) -> tuple[list[str], dict]:
+    """Two-level retrieval, optionally reusing an already prepared candidate pool."""
+    pool = prepared_candidates or prepare_longmemeval_candidates(
+        graph, query, index, method=method, k=k, question_metadata=question_metadata,
+    )
+    if pool.graph is not graph or pool.index is not index or pool.query != query:
+        raise ValueError("prepared LongMemEval candidates belong to a different graph, index, or query")
+    metadata = dict(pool.metadata)
+    if metadata.get("retrieval") == "failed":
+        return [], metadata
+    query_profile = pool.query_profile
+    candidate_rows = pool.candidate_rows
+    dense_indices = pool.dense_indices
+    scores = pool.scores
+    lexical_indices = pool.lexical_indices
+    scope_indices = pool.scope_indices
 
     if query_profile["scope_items"]:
         trajectory_limit = min(

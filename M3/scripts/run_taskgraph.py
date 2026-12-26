@@ -4,6 +4,9 @@ import argparse
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from mlg.stabletoolbench.ablation import ABLATION_MODES, TaskGraphAblation
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -16,6 +19,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--openai-key", required=True)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--chatgpt-model", required=True)
+    parser.add_argument("--tokenizer-dir", type=Path, required=True)
+    parser.add_argument("--token-budget", type=int, default=0,
+                        help="Cumulative input and output tokens per query; 0 disables the cap")
     parser.add_argument("--toolbench-key", default="")
     parser.add_argument("--num-thread", type=int, default=1)
     parser.add_argument("--single-chain-max-step", type=int, default=50)
@@ -25,10 +31,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--disable-tqdm", action="store_true")
     parser.add_argument(
         "--ablation-mode",
-        choices=(
-            "full", "static_l3", "hard_dependency_only",
-            "no_structured_l4", "flat_context",
-        ),
+        choices=ABLATION_MODES,
         default="full",
     )
     parser.add_argument("--sampling-seed", type=int, default=20260831)
@@ -45,7 +48,10 @@ def parse_args() -> argparse.Namespace:
         use_rapidapi_key=False,
         api_customization=False,
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.token_budget < 0 or not 1 <= args.single_chain_max_step <= 50:
+        parser.error("Use a nonnegative token budget and 1 to 50 business calls")
+    return args
 
 
 def main() -> None:
@@ -62,10 +68,13 @@ def main() -> None:
         pipeline_runner,
     )
     from toolbench.inference.LLM.chatgpt_function_model import ChatGPTFunction
+    from transformers import AutoTokenizer
 
-    from mlg.stabletoolbench.ablation import TaskGraphAblation
     from mlg.stabletoolbench.graph_chain import StableToolBenchGraphChain
 
+    tokenizer = AutoTokenizer.from_pretrained(args.tokenizer_dir, local_files_only=True)
+    if not tokenizer.chat_template:
+        raise ValueError("The serving tokenizer must include its chat template")
     ablation = TaskGraphAblation(
         mode=args.ablation_mode,
         sampling_seed=args.sampling_seed,
@@ -80,8 +89,8 @@ def main() -> None:
             method,
             env,
             process_id,
-            single_chain_max_step=12,
-            max_query_count=60,
+            single_chain_max_step=50,
+            max_query_count=200,
             callbacks=None,
         ):
             if method != "MLG":
@@ -105,10 +114,12 @@ def main() -> None:
                 io_func=env,
                 process_id=process_id,
                 ablation=ablation,
+                tokenizer=tokenizer,
+                token_budget=args.token_budget or None,
             )
             result = chain.start(
                 pass_at=1,
-                single_chain_max_step=single_chain_max_step,
+                single_chain_max_step=args.single_chain_max_step,
                 answer=1,
             )
             return chain, result

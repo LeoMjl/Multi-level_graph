@@ -184,15 +184,24 @@ def _hashed_bigrams(text: str, dims: int = 128) -> list[float]:
 def _pack_vectors(vectors: list[list[float]]) -> dict[str, Any]:
     if not vectors:
         return {"rows": 0, "cols": 0, "data": ""}
-    flat = array("f", (value for row in vectors for value in row))
-    data = base64.b64encode(zlib.compress(flat.tobytes(), 6)).decode("ascii")
+    flat = array("f")
+    cols = len(vectors[0])
+    for row in vectors:
+        if not cols or len(row) != cols:
+            raise ValueError("Inconsistent embedding dimensions")
+        flat.fromlist(row)
+    data = base64.b64encode(zlib.compress(flat, 6)).decode("ascii")
     return {"rows": len(vectors), "cols": len(vectors[0]), "data": data}
 
 
 def _unpack_vectors(payload: dict[str, Any]) -> list[list[float]]:
     rows, cols = int(payload.get("rows", 0)), int(payload.get("cols", 0))
-    if not rows or not cols:
+    if rows == cols == 0 and not payload["data"]:
         return []
+    if rows <= 0 or cols <= 0:
+        raise ValueError("Invalid vector checkpoint dimensions")
     flat = array("f")
     flat.frombytes(zlib.decompress(base64.b64decode(payload["data"])))
-    return [list(flat[start:start + cols]) for start in range(0, rows * cols, cols)]
+    if len(flat) != rows * cols:
+        raise ValueError("Vector checkpoint size mismatch")
+    return [flat[start:start + cols].tolist() for start in range(0, rows * cols, cols)]

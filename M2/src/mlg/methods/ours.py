@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -19,10 +20,6 @@ from mlg.methods.graph_cache import (
     persist_taskgraph_cache,
 )
 from mlg.methods.longmem_reader import longmem_reader_schema
-from mlg.methods.locomo_official import (
-    locomo_event_summary_contract,
-    parse_locomo_event_summary,
-)
 from mlg.methods.locomo_taskgraph import (
     LOCOMO_BUILD_CONTEXT_TOKENS,
     LOCOMO_BUILD_OUTPUT_TOKENS,
@@ -32,8 +29,10 @@ from mlg.methods.locomo_taskgraph import (
     deterministic_locomo_graph_events,
     locomo_graph_build_context,
     locomo_graph_build_prompts,
+    locomo_selection_prompts,
     normalize_locomo_graph_events,
     render_locomo_target_context,
+    selected_locomo_events,
 )
 from mlg.methods.longmem_retrieval import (
     rank_state_seed_ids,
@@ -154,105 +153,73 @@ class OursMethod(Method):
         }
 
     def _locomo_graph_for_query(self, payload: dict) -> tuple[TaskGraph, dict]:
-        """Reuse one immutable, query-independent graph per LoCoMo conversation."""
-        cache_key = self.shared_haystack_key(payload)
-        if cache_key in self._graph_cache:
-            metadata = dict(self._graph_cache_metadata[cache_key])
-            metadata.update(
-                {
-                    "graph_cache_status": "memory_hit",
-                    "graph_cache_hit": True,
-                    "haystack_cache_hit": True,
-                    "haystack_build_count": self._graph_build_count,
-                    "haystack_build_ms": 0.0,
-                    "graph_cache_load_ms": 0.0,
-                }
+        """Cache the frozen conversation, independent of the speaker query."""
+        profile = (LOCOMO_GRAPH_KIND, self.fake_llm, self.runtime.provider, self.model,
+                   self.runtime.temperature, self.runtime.thinking_mode,
+                   LOCOMO_BUILD_OUTPUT_TOKENS, locomo_graph_build_prompts(""))
+        signature = json.dumps((profile, payload["history"]), ensure_ascii=False,
+                               sort_keys=True, separators=(",", ":"))
+        key = hashlib.sha256(signature.encode("utf-8")).hexdigest()
+        if key in self._graph_cache:
+            return self._graph_cache[key], dict(
+                self._graph_cache_metadata[key], graph_cache_status="memory_hit", graph_cache_hit=True,
+                haystack_cache_hit=True, haystack_build_count=self._graph_build_count,
+                haystack_build_ms=0.0, graph_cache_load_ms=0.0,
             )
-            return self._graph_cache[cache_key], metadata
 
-        spec = build_taskgraph_cache_spec(
-            self.runtime,
-            graph_kind=LOCOMO_GRAPH_KIND,
-            haystack_key=cache_key,
-        )
-        load_started = time.perf_counter()
-        graph, cache_metadata = load_taskgraph_cache(spec)
-        load_ms = (time.perf_counter() - load_started) * 1_000
-        disk_hit = graph is not None
-        build_ms = 0.0
+        spec = build_taskgraph_cache_spec(self.runtime, graph_kind=LOCOMO_GRAPH_KIND, haystack_key=key)
+        start = time.perf_counter()
+        if self.fake_llm:
+            graph, meta = None, {"graph_cache_status": "smoke", "graph_cache_hit": False}
+        else:
+            graph, meta = load_taskgraph_cache(spec)
+        load_ms = (time.perf_counter() - start) * 1_000
+        hit, build_ms = graph is not None, 0.0
         if graph is None:
-            prior_status = str(cache_metadata.get("graph_cache_status", "miss"))
+            prior = meta.get("graph_cache_status")
             with self.measure_phase("memory_build_time_ms"):
-                events, extraction_metadata = self._extract_locomo_graph_events(payload)
+                events, extraction = self._extract_locomo_graph_events(payload)
                 graph = build_locomo_event_graph(payload, events)
-                if extraction_metadata.get("graph_build_error"):
-                    cache_metadata.update(extraction_metadata)
-                    cache_metadata["graph_cache_status"] = "build_failed"
-                else:
-                    cache_metadata = persist_taskgraph_cache(spec, graph)
-                    cache_metadata.update(extraction_metadata)
+                if extraction.get("graph_build_error"):
+                    meta["graph_cache_status"] = "build_failed"
+                elif not self.fake_llm:
+                    meta = persist_taskgraph_cache(spec, graph)
+                meta.update(extraction)
             build_ms = self._phase_timings["memory_build_time_ms"]
             self._graph_build_count += 1
-            if prior_status == "invalid":
-                cache_metadata["graph_cache_rebuilt_from_status"] = prior_status
-
-        self._graph_cache[cache_key] = graph
-        self._graph_cache_metadata[cache_key] = dict(cache_metadata)
-        metadata = {
-            **cache_metadata,
-            "haystack_cache_hit": disk_hit,
-            "haystack_key": cache_key,
-            "haystack_build_count": self._graph_build_count,
-            "haystack_build_ms": build_ms,
-            "graph_cache_load_ms": load_ms,
-        }
-        return graph, metadata
+            if prior == "invalid":
+                meta["graph_cache_rebuilt_from_status"] = prior
+        meta.update(haystack_cache_hit=hit, haystack_key=key, haystack_build_count=self._graph_build_count,
+                    haystack_build_ms=build_ms, graph_cache_load_ms=load_ms)
+        if not meta.get("graph_build_error"):
+            self._graph_cache[key] = graph
+            self._graph_cache_metadata[key] = meta.copy()
+        return graph, meta
 
     def _extract_locomo_graph_events(self, payload: dict) -> tuple[list[dict], dict]:
         if self.fake_llm:
             events = deterministic_locomo_graph_events(payload)
-            return events, {
-                "graph_extraction_mode": "deterministic_fake_llm",
-                "graph_event_count": len(events),
-            }
+            return events, dict(graph_extraction_mode="deterministic_fake_llm", graph_event_count=len(events))
+        meta = {"graph_extraction_mode": "llm_query_independent_all_speakers"}
         if not self.can_call_llm():
-            return [], {
-                "graph_extraction_mode": "llm",
-                "graph_build_error": f"LLM API is not configured ({self.runtime.api_key_env})",
-            }
-        build_budget = min(
-            LOCOMO_BUILD_CONTEXT_TOKENS,
-            max(4_096, self.runtime.context_window_tokens - LOCOMO_BUILD_OUTPUT_TOKENS - 2_048),
-        )
-        context, packing = locomo_graph_build_context(payload, max_tokens=build_budget)
-        if packing.get("truncated"):
-            return [], {
-                "graph_extraction_mode": "llm",
-                "graph_build_context_packing": packing,
-                "graph_build_error": "conversation exceeded the lossless graph-build context budget",
-            }
-        system, user = locomo_graph_build_prompts(context)
-        raw = self.chat_json(
-            system,
-            user,
-            max_tokens=LOCOMO_BUILD_OUTPUT_TOKENS,
-            phase="memory_build",
-        )
+            return [], dict(meta, graph_build_error=f"LLM API is not configured ({self.runtime.api_key_env})")
+        budget = min(LOCOMO_BUILD_CONTEXT_TOKENS,
+                     self.runtime.context_window_tokens - LOCOMO_BUILD_OUTPUT_TOKENS - 2_048)
+        context, packing = locomo_graph_build_context(payload, max_tokens=max(0, budget))
+        meta["graph_build_context_packing"] = packing
+        if packing["truncated"]:
+            return [], dict(meta, graph_build_error="conversation exceeded the lossless graph-build context budget")
+        raw = self.chat_json(*locomo_graph_build_prompts(context),
+                             max_tokens=LOCOMO_BUILD_OUTPUT_TOKENS, phase="memory_build")
+        candidates = raw.get("events")
         events = normalize_locomo_graph_events(raw, payload)
-        metadata = {
-            "graph_extraction_mode": "llm_query_independent_all_speakers",
-            "graph_build_context_packing": packing,
-            "graph_event_count": len(events),
-        }
+        meta.update(graph_candidate_count=len(candidates) if isinstance(candidates, list) else 0,
+                    graph_event_count=len(events))
         if raw.get("_finish_reason") == "length":
-            metadata["graph_build_error"] = (
-                f"graph builder reached its {LOCOMO_BUILD_OUTPUT_TOKENS}-token output limit"
-            )
-        elif not events:
-            metadata["graph_build_error"] = str(
-                raw.get("_error", "graph builder returned no valid events")
-            )
-        return events, metadata
+            return [], dict(meta, graph_build_error=f"graph builder reached its {LOCOMO_BUILD_OUTPUT_TOKENS}-token output limit")
+        if raw.get("_error") or not events:
+            return [], dict(meta, graph_build_error=raw.get("_error") or "graph builder returned no valid events")
+        return events, meta
 
     def _predict_from_payload(self, payload: dict) -> tuple[str, list[str], str, list[dict], dict]:
         graph, cache_meta = self._graph_for_query(payload)
@@ -501,88 +468,43 @@ class OursMethod(Method):
         graph: TaskGraph,
         cache_meta: dict,
     ) -> tuple[str, list[str], str, list[dict], dict]:
-        """Read a target-specific projection from the persisted full evidence graph."""
+        """Select only evidence-backed events on the requested person's timeline."""
         target = str(payload.get("metadata", {}).get("target_speaker", "")).strip()
+        budget = min(LOCOMO_QUERY_CONTEXT_TOKENS,
+                     self.runtime.context_window_tokens - self.runtime.max_tokens - 512)
         with self.measure_phase("memory_query_time_ms"):
-            context, packing = render_locomo_target_context(
-                graph,
-                target,
-                max_tokens=LOCOMO_QUERY_CONTEXT_TOKENS,
-            )
+            context, packing = render_locomo_target_context(graph, target, max_tokens=max(0, budget))
         metadata = {
-            "context_policy": "taskgraph_target_event_projection_v3_no_embedding",
+            **cache_meta,
+            "context_policy": "taskgraph_cited_summary_v13",
             "context_packing": packing,
             "graph_size": len(graph.nodes),
             "graph_edge_count": len(graph.edges),
-            "graph_event_count": sum(
-                node.level == NodeLevel.L3 for node in graph.nodes.values()
-            ),
-            "selected_event_count": int(packing.get("available_events", 0)),
+            "graph_event_count": sum(n.level == NodeLevel.L3 for n in graph.nodes.values()),
+            "selected_event_count": 0,
             "embedding_used": False,
-            "phase_applicability": {
-                "memory_build": True,
-                "memory_query": True,
-                "reader_generation": True,
-            },
-            **cache_meta,
+            "phase_applicability": {"memory_build": True, "memory_query": True, "reader_generation": True},
         }
         if cache_meta.get("graph_build_error") or not target or not context:
             metadata.update(
-                {
-                    "status": "failed",
-                    "failure_stage": "memory_build" if cache_meta.get("graph_build_error") else "memory_query",
-                    "failure_reason": str(
-                        cache_meta.get("graph_build_error")
-                        or "target speaker has no compact event nodes in the graph"
-                    ),
-                }
+                status="failed",
+                failure_stage="memory_build" if cache_meta.get("graph_build_error") else "memory_query",
+                failure_reason=cache_meta.get("graph_build_error") or "no supported events fit this timeline",
             )
             return "", [], "", [], metadata
-        if self.can_call_llm():
-            system = (
-                "You are the TaskGraph reader for the official LoCoMo event summarization task. "
-                "The context is a target-specific projection from a persistent graph: E nodes are "
-                "query-independent significant events, evidence(Tn) lines are short excerpts from the "
-                "complete raw dialogue stored in L4, and depends_on contains only explicit causal links. "
-                "Consolidate duplicates, preserve chronology and dates, and do not add unsupported facts."
-            )
-            user = (
-                f"Task:\n{payload['query']}\n\nProjected TaskGraph context:\n{context}\n\n"
-                + locomo_event_summary_contract()
-            )
-            with self.measure_phase("reader_generation_time_ms"):
-                raw = self.chat_json(system, user)
-            answer, evidence, _, _, llm_meta = parse_locomo_event_summary(raw)
-            metadata.update(llm_meta)
-            if not answer:
-                metadata.update(
-                    {
-                        "status": "failed",
-                        "failure_stage": "reader_generation",
-                        "failure_reason": str(raw.get("_error", "reader returned an empty summary")),
-                    }
-                )
-            return answer, evidence, "", [], metadata
-        if not self.fake_llm:
-            metadata.update(
-                {
-                    "status": "failed",
-                    "failure_stage": "reader_generation",
-                    "failure_reason": f"LLM API is not configured ({self.runtime.api_key_env})",
-                }
-            )
-            return "", [], "", [], metadata
-        events = [
-            node
-            for node in graph.nodes.values()
-            if node.level == NodeLevel.L3
-            and str(node.metadata.get("speaker", "")).casefold() == target.casefold()
-        ]
-        answer = "\n".join(
-            f"- {node.metadata.get('date', '')}: {node.value or node.content}".replace("- : ", "- ")
-            for node in events[:12]
-        )
-        return answer, [node.value or node.content for node in events[:3]], "", [], metadata
+        with self.measure_phase("reader_generation_time_ms"):
+            if self.fake_llm:
+                raw = {"events": [[k, f"{target} said {graph.nodes[n].value}"]
+                                  for k, n in list(packing["event_nodes"].items())[:12]]}
+            else:
+                raw = self.chat_json(*locomo_selection_prompts(payload["query"], context))
+            answer, evidence, selection = selected_locomo_events(graph, packing, raw)
+        metadata.update(selection, llm_raw=raw)
+        if not answer:
+            reason = "reader output truncated" if raw.get("_finish_reason") == "length" else "no valid event IDs"
+            metadata.update(status="failed", failure_stage="reader_generation",
+                            failure_reason=str(raw.get("_error") or reason))
+        return answer, evidence, "", [], metadata
 
 
 VALID_STAGE_LABELS = ("memory_retrieval", "web_action", "tool_execution", "task_execution")
