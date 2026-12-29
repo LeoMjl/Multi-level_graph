@@ -20,9 +20,10 @@ SKIP_SOWR="${SKIP_SOWR:-0}"
 PINNED_COMMIT="aa4ed9f4737ad98bd706663f01d63623c3427812"
 case "$METHOD" in
   ours) LABEL="ours_progressive" ;;
+  sameplanner_hs) LABEL="sameplanner_hs" ;;
   cot) LABEL="official_stabletoolbench_cot" ;;
   dfs) LABEL="official_stabletoolbench_dfs" ;;
-  *) echo "METHOD must be ours, cot, or dfs" >&2; exit 2 ;;
+  *) echo "METHOD must be ours, sameplanner_hs, cot, or dfs" >&2; exit 2 ;;
 esac
 REFERENCE="official_stabletoolbench_cot"
 SUBSETS=(G2_instruction G2_category G3_instruction)
@@ -54,7 +55,7 @@ for subset in "${SUBSETS[@]}"; do
     exit 2
   }
 done
-if [[ "$METHOD" == "ours" ]]; then
+if [[ "$METHOD" == "ours" || "$METHOD" == "sameplanner_hs" ]]; then
   PYTHONPATH="${PROJECT_ROOT}/src" "$PYTHON_BIN" \
     "${PROJECT_ROOT}/scripts/validate_artifacts.py" \
     --official-root "$OFFICIAL_ROOT" \

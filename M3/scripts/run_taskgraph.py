@@ -6,12 +6,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mlg.stabletoolbench.ablation import ABLATION_MODES, TaskGraphAblation
+from mlg.stabletoolbench.sameplanner_hs import SummaryPolicy
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run Ours inside the official StableToolBench environment."
+        description="Run TaskGraph or SamePlanner-HS in StableToolBench."
     )
+    parser.add_argument("--agent", choices=("ours", "sameplanner_hs"), default="ours")
     parser.add_argument("--official-root", type=Path, required=True)
     parser.add_argument("--input-query-file", required=True)
     parser.add_argument("--output-answer-file", required=True)
@@ -49,6 +51,8 @@ def parse_args() -> argparse.Namespace:
         api_customization=False,
     )
     args = parser.parse_args()
+    if args.agent == "sameplanner_hs" and args.ablation_mode != "full":
+        parser.error("SamePlanner-HS cannot be combined with a TaskGraph ablation")
     if args.token_budget < 0 or not 1 <= args.single_chain_max_step <= 50:
         parser.error("Use a nonnegative token budget and 1 to 50 business calls")
     return args
@@ -75,7 +79,8 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer_dir, local_files_only=True)
     if not tokenizer.chat_template:
         raise ValueError("The serving tokenizer must include its chat template")
-    ablation = TaskGraphAblation(
+    policy = SummaryPolicy if args.agent == "sameplanner_hs" else TaskGraphAblation
+    ablation = policy(
         mode=args.ablation_mode,
         sampling_seed=args.sampling_seed,
         action_temperature=args.action_temperature,

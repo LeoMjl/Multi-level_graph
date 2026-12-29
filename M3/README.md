@@ -51,6 +51,41 @@ METHOD=ours ABLATION_MODE=only_semantic OUTPUT_ROOT=results/semantic bash script
 | Single channel | `only_structural`, `only_semantic`, `only_activity` |
 | Two channels | `without_structural`, `without_semantic`, `without_activity` |
 
+### SamePlanner-HS
+
+Use `METHOD=sameplanner_hs` for the matched-planner control. It shares the
+backbone, coarse planner, stage expansion, explicit prerequisites, tool router,
+validator and executor with TaskGraph. A single model call updates the step,
+stage and task summaries after each nonterminal business action. The summaries
+carry prior evidence into stage expansion, validation, retries and the final
+answer. The scheduler keeps the execution trace for auditing. The agent reads
+no retrieved subgraph or structured state records.
+
+Run all four budgets from `M3` with the serving model and tokenizer set as above.
+Use a separate absolute output directory for each budget. Complete inference
+before starting FAC evaluation, which stops the serving containers.
+
+```bash
+for budget in 16000 32000 64000 0; do
+  METHOD=sameplanner_hs TOKEN_BUDGET="$budget" OUTPUT_ROOT="$PWD/results/hs/$budget" \
+    bash scripts/run_toolbench.sh
+done
+for budget in 16000 32000 64000 0; do
+  METHOD=sameplanner_hs OUTPUT_ROOT="$PWD/results/hs/$budget" API_POOL_FILE="" \
+    bash scripts/evaluate_official.sh
+done
+```
+
+The commands above score FAC on all three subsets. Each directory contains
+`raw/sameplanner_hs`, `converted/sameplanner_hs`, the artifact audit and
+`sameplanner_hs_summary.json`. In each raw result, `hierarchical_summaries`
+records updates and their token use. These tokens are included in
+`query_budget.tokens`. The artifact audit averages tokens, model calls,
+business calls and execution time across queries, including budget stops.
+To include SoPR, set `API_POOL_FILE` and `EVAL_MODEL`.
+For SoWR, also place the shared CoT reference under
+`converted/official_stabletoolbench_cot`, or set `SKIP_SOWR=1` for SoPR and FAC.
+
 ### Dependency selection
 
 * **Structure.** Follow inclusion edges to collect earlier records belonging to the

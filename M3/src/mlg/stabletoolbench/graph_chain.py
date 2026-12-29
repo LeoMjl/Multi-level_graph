@@ -1,5 +1,6 @@
 from __future__ import annotations
 from copy import deepcopy
+from time import perf_counter
 from Algorithms.single_chain import single_chain
 from Prompts.ReAct_prompts import FORMAT_INSTRUCTIONS_SYSTEM_FUNCTION, FORMAT_INSTRUCTIONS_USER_FUNCTION
 from Tree.Tree import tree_node
@@ -7,7 +8,8 @@ from mlg.stabletoolbench.ablation import TaskGraphAblation
 from mlg.stabletoolbench.budget import BudgetExceeded, BudgetedModel, QueryBudget
 from mlg.stabletoolbench.chain_runtime import StateDrivenCognitionMixin
 from mlg.stabletoolbench.chain_tree import failure_node
-from mlg.stabletoolbench.planning import STATE_DRIVEN_TASK_DESCRIPTION
+from mlg.stabletoolbench.planning import PLAN_PROTOCOL, STATE_DRIVEN_TASK_DESCRIPTION
+from mlg.stabletoolbench.sameplanner_hs import SummaryPolicy
 from mlg.stabletoolbench.trajectory_graph import ToolTrajectoryGraph
 class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
     """Official CoT execution loop augmented with observable TaskGraph state."""
@@ -37,6 +39,11 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
         payload["query_budget"] = self.llm.budget.report()
         if hasattr(self, "trajectory"):
             payload.update(self._state_driven_artifacts())
+        elif isinstance(self.ablation, SummaryPolicy) and self.llm.budget.stop_reason:
+            payload.update(
+                mlg_protocol=PLAN_PROTOCOL, mlg_ablation=self.ablation.to_dict(),
+                stopped_before_plan=True, hierarchical_summaries=self.summaries.report(),
+            )
         return payload
 
     def _finish_chain(self, node):
@@ -45,18 +52,23 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
     def do_chain(self, now_node, single_chain_max_step):
         self.llm.budget = QueryBudget(self.llm.budget.cumulative_limit, min(50, single_chain_max_step))
         self._last_node = now_node
+        start = perf_counter()
         try:
             return self._execute()
         except BudgetExceeded as exc:
             self.llm.budget.stop_reason = str(exc)
             self.total_tokens = self.llm.budget.tokens
             return failure_node(self._last_node, str(exc))
+        finally:
+            self.llm.budget.elapsed_seconds = perf_counter() - start
 
     def _execute(self):
         if self.start_message_list is None:
             system = FORMAT_INSTRUCTIONS_SYSTEM_FUNCTION.replace(
                 "{task_description}",
-                STATE_DRIVEN_TASK_DESCRIPTION,
+                (STATE_DRIVEN_TASK_DESCRIPTION.replace(
+                    "Use structured state", "Use hierarchical summaries"
+                ) if isinstance(self.ablation, SummaryPolicy) else STATE_DRIVEN_TASK_DESCRIPTION),
             )
             user = FORMAT_INSTRUCTIONS_USER_FUNCTION.replace(
                 "{input_description}",
@@ -109,14 +121,27 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
                     failure_node(now_node, "context pruning output was invalid")
                 )
             tools = self.trajectory.routed_tools(scheduled_step_id)
-            memory, size = self.llm.pack_action(
-                self.action_base_messages,
+            instruction = (
                 "Follow the state-driven TaskGraph below. The scheduler has "
                 "selected exactly one L3 step and exposed only tools routed to "
                 "that step. The graph contains only the user query, observable "
-                "API schemas, the model-created plan, and prior observations.\n",
-                tools,
-                lambda limit: self.trajectory.render(max_chars=limit, keep_node_ids=keep_node_ids),
+                "API schemas, the model-created plan, and prior observations.\n"
+            )
+            if self.summaries:
+                instruction = (
+                    "Execute only CURRENT_STEP with its routed tool. Use the task, "
+                    "stage and step summaries as prior evidence.\n"
+                )
+
+            def render(limit):
+                if self.summaries:
+                    return self.summaries.render(
+                        self.trajectory, self.trajectory.current_stage_id, scheduled_step_id, limit,
+                    )
+                return self.trajectory.render(max_chars=limit, keep_node_ids=keep_node_ids)
+
+            memory, size = self.llm.pack_action(
+                self.action_base_messages, instruction, tools, render,
                 self.ablation.action_context_chars,
             )
             self.pruning_trace[-1].update(
@@ -237,6 +262,16 @@ class StableToolBenchGraphChain(StateDrivenCognitionMixin, single_chain):
                         scheduled_step_id,
                         f"retry budget exhausted after {attempts} attempts",
                     )
+                if self.summaries and function_name != "Finish" and not now_node.is_terminal:
+                    updated = self.summaries.update(
+                        self.llm, self.trajectory, scheduled_step_id, function_name,
+                        arguments, observation, status, outcome, reason,
+                        self.process_id, self.ablation.sampling_seed,
+                    )
+                    self.total_tokens += self.summaries.trace[-1]["tokens"]
+                    self.query_count += 1
+                    if not updated:
+                        return self._finish_chain(failure_node(now_node, "invalid hierarchical summary"))
             if not tool_calls:
                 now_node.messages.append(new_message)
                 return self._finish_chain(

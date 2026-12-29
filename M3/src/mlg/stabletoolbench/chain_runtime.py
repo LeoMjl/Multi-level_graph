@@ -7,6 +7,7 @@ from mlg.stabletoolbench.chain_cognition import (
     request_stage_expansion,
 )
 from mlg.stabletoolbench.planning import PLAN_PROTOCOL
+from mlg.stabletoolbench.sameplanner_hs import HierarchicalSummaries, SummaryPolicy
 from mlg.stabletoolbench.dependency_filter import (
     DEPENDENCY_FILTER_PROTOCOL, request_dependency_filter,
 )
@@ -14,6 +15,7 @@ from mlg.stabletoolbench.dependency_filter import (
 
 class StateDrivenCognitionMixin:
     def _plan_task(self):
+        self.summaries = HierarchicalSummaries() if isinstance(self.ablation, SummaryPolicy) else None
         plan, source, total_tokens, self.planner_raw, self.planner_calls = request_plan(
             self.llm,
             self.io_func.input_description,
@@ -61,7 +63,8 @@ class StateDrivenCognitionMixin:
             self.llm,
             self.io_func.input_description,
             stage,
-            self.trajectory.render_for_expansion(stage_id),
+            (self.summaries.render(self.trajectory, stage_id, limit=12000)
+             if self.summaries else self.trajectory.render_for_expansion(stage_id)),
             self.io_func.functions,
             self.process_id,
             self.ablation.sampling_seed,
@@ -126,8 +129,9 @@ class StateDrivenCognitionMixin:
                 "trace": self.trajectory.state_update_trace,
                 "writeback_trace": self.trajectory.l4_writeback_trace,
             },
+            **({"hierarchical_summaries": self.summaries.report()} if self.summaries else {}),
             "mlg_context_pruning": {
-                "calls": len(self.pruning_trace),
+                "calls": 0 if self.summaries else len(self.pruning_trace),
                 "tokens": self.pruner_tokens,
                 "trace": self.pruning_trace,
             },
@@ -146,6 +150,12 @@ class StateDrivenCognitionMixin:
         }
 
     def _prune_context(self, step_id: str):
+        if self.summaries:
+            self.pruning_trace.append({
+                "step_id": step_id, "tokens": 0, "kept_node_ids": [],
+                "context_mode": "hierarchical_summaries", "status": "bypassed",
+            })
+            return set()
         if self.ablation.flat_action_context:
             self.pruning_trace.append({
                 "step_id": step_id,
@@ -181,7 +191,10 @@ class StateDrivenCognitionMixin:
         arguments: str,
         observation: str,
     ):
-        validation_context = self.trajectory.render_anchored(max_chars=6000)
+        validation_context = (
+            self.summaries.render(self.trajectory, self.trajectory.current_stage_id, step_id)
+            if self.summaries else self.trajectory.render_anchored(max_chars=6000)
+        )
         parsed, trace, total_tokens = request_result_validation(
             self.llm,
             validation_context,
@@ -198,7 +211,7 @@ class StateDrivenCognitionMixin:
             "step_id": step_id,
             "call_id": call_id,
             "tool_name": tool_name,
-            "context_mode": "step_anchored_graph",
+            "context_mode": "hierarchical_summaries" if self.summaries else "step_anchored_graph",
             "context_chars": len(validation_context),
         })
         self.validation_trace.append(trace)

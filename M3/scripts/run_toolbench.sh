@@ -24,9 +24,10 @@ ACTION_TEMPERATURE="${ACTION_TEMPERATURE:-0}"
 PINNED_COMMIT="aa4ed9f4737ad98bd706663f01d63623c3427812"
 case "${METHOD}" in
   ours) LABEL="ours_progressive"; UPSTREAM_METHOD="MLG" ;;
+  sameplanner_hs) LABEL="sameplanner_hs"; UPSTREAM_METHOD="MLG" ;;
   cot) LABEL="official_stabletoolbench_cot"; UPSTREAM_METHOD="CoT@1" ;;
   dfs) LABEL="official_stabletoolbench_dfs"; UPSTREAM_METHOD="DFS_woFilter_w2" ;;
-  *) echo "METHOD must be ours, cot, or dfs" >&2; exit 2 ;;
+  *) echo "METHOD must be ours, sameplanner_hs, cot, or dfs" >&2; exit 2 ;;
 esac
 
 if command -v git >/dev/null 2>&1; then
@@ -79,8 +80,9 @@ for group in "${SUBSETS[@]}"; do
   fi
   raw_dir="${RAW_ROOT}/${group}"
   mkdir -p "${raw_dir}"
-  if [[ "${METHOD}" == "ours" ]]; then
+  if [[ "${UPSTREAM_METHOD}" == "MLG" ]]; then
     "${PYTHON_BIN}" "${PROJECT_ROOT}/scripts/run_taskgraph.py" \
+      --agent "${METHOD}" \
       --official-root "${OFFICIAL_ROOT}" \
       --input-query-file "${query_file}" \
       --output-answer-file "${raw_dir}" \

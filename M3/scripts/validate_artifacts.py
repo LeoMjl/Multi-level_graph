@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from statistics import mean
 
 
 SUBSETS = (
@@ -11,15 +12,16 @@ SUBSETS = (
     "G3_instruction",
 )
 PROGRESSIVE_PROTOCOL = "taskgraph_progressive_v4"
-TASKGRAPH_METHODS = {"ours_progressive"}
+TASKGRAPH_METHODS = {"ours_progressive", "sameplanner_hs"}
 RAW_SUFFIXES = {
     "ours_progressive": "MLG",
+    "sameplanner_hs": "MLG",
     "official_stabletoolbench_cot": "CoT@1",
     "official_stabletoolbench_dfs": "DFS_woFilter_w2",
 }
 
 
-def _valid_graph(graph: object) -> bool:
+def _valid_graph(graph: object, *, early_stop=False) -> bool:
     if not isinstance(graph, dict) or graph.get("schema") != "taskgraph-v1":
         return False
     nodes = graph.get("nodes")
@@ -29,11 +31,20 @@ def _valid_graph(graph: object) -> bool:
         and isinstance(edges, list)
         and all(isinstance(node, dict) for node in nodes)
         and all(isinstance(edge, dict) for edge in edges)
-        and any(
+        and (early_stop or any(
             node.get("sub_type") in {"PlannedStep", "ExpandedStep"}
             for node in nodes
-        )
+        ))
         and any(node.get("sub_type") == "FinalAnswerStep" for node in nodes)
+    )
+
+
+def _early_budget_stop(payload):
+    budget = payload.get("query_budget") or {}
+    return (
+        bool(budget.get("stop_reason")) and budget.get("business_calls") == 0
+        and budget.get("finish_calls") == 0
+        and not (payload.get("answer_generation") or {}).get("valid_data")
     )
 
 
@@ -84,7 +95,7 @@ def _valid_progressive_structure(payload: dict) -> bool:
             item.get("executed_tool_call_count", 2) <= 1
             for item in routing_trace
         )
-        and _valid_graph(graph)
+        and _valid_graph(graph, early_stop=_early_budget_stop(payload))
     )
     if not structurally_valid:
         return False
@@ -109,6 +120,42 @@ def _valid_progressive_structure(payload: dict) -> bool:
     return True
 
 
+def _valid_summary_memory(payload: dict) -> bool:
+    policy = payload.get("mlg_ablation")
+    report = payload.get("hierarchical_summaries")
+    budget = payload.get("query_budget")
+    if not all(isinstance(item, dict) for item in (policy, report, budget)):
+        return False
+    if not all(isinstance(budget.get(key), (int, float)) and budget[key] >= 0
+               for key in ("model_calls", "business_calls", "elapsed_seconds", "tokens")):
+        return False
+    if payload.get("stopped_before_plan"):
+        return (
+            _early_budget_stop(payload) and policy.get("method") == "sameplanner_hs"
+            and report == {"trace": [], "calls": 0, "tokens": 0}
+            and "mlg_observable_graph" not in payload and budget["model_calls"] <= 1
+        )
+    trace = report.get("trace")
+    if not isinstance(trace, list) or not all(
+        isinstance(item, dict) and isinstance(item.get("tokens"), int)
+        and item["tokens"] >= 0 and item.get("step_id") for item in trace
+    ):
+        return False
+    return (
+        policy.get("method") == "sameplanner_hs"
+        and policy.get("action_context") == "hierarchical_summaries"
+        and policy.get("structured_l4") is False
+        and policy.get("channels") == []
+        and payload["mlg_dependency_construction"].get("calls") == 0
+        and payload["mlg_context_pruning"].get("calls") == 0
+        and all(row.get("context_mode") == "hierarchical_summaries"
+                for row in payload["mlg_context_pruning"]["trace"])
+        and report.get("calls") == len(trace)
+        and report.get("tokens") == sum(item["tokens"] for item in trace)
+        and report["tokens"] <= budget.get("tokens", -1)
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Validate raw and converted M3 artifacts against official query IDs."
@@ -122,6 +169,7 @@ def main() -> None:
     args = parser.parse_args()
 
     subset_audit: dict[str, object] = {}
+    costs = []
     complete = True
     for subset in SUBSETS:
         query_path = (
@@ -154,8 +202,19 @@ def main() -> None:
             if args.method in TASKGRAPH_METHODS:
                 if raw_payload.get("mlg_protocol") != PROGRESSIVE_PROTOCOL:
                     invalid_protocol_ids.append(query_id)
+                elif args.method == "sameplanner_hs" and raw_payload.get("stopped_before_plan"):
+                    if _valid_summary_memory(raw_payload):
+                        costs.append(raw_payload["query_budget"])
+                    else:
+                        invalid_structure_ids.append(query_id)
                 elif not _valid_progressive_structure(raw_payload):
                     invalid_structure_ids.append(query_id)
+                elif args.method == "sameplanner_hs" and not _valid_summary_memory(raw_payload):
+                    invalid_structure_ids.append(query_id)
+                elif args.method == "ours_progressive" and "hierarchical_summaries" in raw_payload:
+                    invalid_structure_ids.append(query_id)
+                elif args.method == "sameplanner_hs":
+                    costs.append(raw_payload["query_budget"])
         converted_path = (
             args.output_root / "converted" / args.method / f"{subset}.json"
         )
@@ -193,6 +252,14 @@ def main() -> None:
         ),
         "subsets": subset_audit,
     }
+    if costs and complete:
+        if len({row["cumulative_limit"] for row in costs}) != 1:
+            raise ValueError("Mixed cumulative token budgets in a SamePlanner-HS run")
+        payload["cumulative_limit"] = costs[0]["cumulative_limit"]
+        payload["per_query_means"] = {
+            key: mean(row[key] for row in costs)
+            for key in ("tokens", "model_calls", "business_calls", "elapsed_seconds")
+        }
     rendered = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

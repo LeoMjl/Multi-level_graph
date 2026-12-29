@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("ours", "cot", "dfs")]
+    [ValidateSet("ours", "sameplanner_hs", "cot", "dfs")]
     [string]$Method = "ours",
     [ValidateSet(
         "all",
@@ -45,6 +45,7 @@ $allSubsets = @(
 $subsets = if ($Subset -eq "all") { $allSubsets } else { @($Subset) }
 $labels = @{
     ours = "ours_progressive"
+    sameplanner_hs = "sameplanner_hs"
     cot = "official_stabletoolbench_cot"
     dfs = "official_stabletoolbench_dfs"
 }
@@ -84,7 +85,7 @@ try {
     if ($passHelpCode -ne 0 -or $preferenceHelpCode -ne 0) {
         throw "Install the pinned StableToolBench requirements before formal M3 evaluation"
     }
-    if ($Method -eq "ours" -and $Subset -eq "all") {
+    if ($Method -in @("ours", "sameplanner_hs") -and $Subset -eq "all") {
         & $Python "$PSScriptRoot\validate_artifacts.py" `
             --official-root $OfficialRoot `
             --output-root $OutputRoot `

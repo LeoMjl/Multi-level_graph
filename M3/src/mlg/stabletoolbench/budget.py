@@ -16,6 +16,8 @@ class QueryBudget:
     business_calls: int = 0
     finish_calls: int = 0
     stop_reason: str = ""
+    model_calls: int = 0
+    elapsed_seconds: float = 0.0
 
     def __post_init__(self):
         if not 1 <= self.business_limit <= 50:
@@ -69,6 +71,7 @@ class BudgetedModel:
         reserve = min(max_tokens, self.budget.available - prompt)
         if reserve <= 0:
             raise BudgetExceeded("request exceeds remaining token budget")
+        self.budget.model_calls += 1
         message, code, usage = self.model.parse(tools=tools, max_tokens=reserve, **kwargs)
         # A failed request without usage still consumes its reservation.
         charged = int(usage or 0)
