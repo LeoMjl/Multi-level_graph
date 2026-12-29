@@ -1,0 +1,3 @@
+{conversation}
+
+JSON only: {"events":[{"event":"Name did something.","evidence_turns":[1]}]}. Optional fields: "date" (calendar date copied verbatim from speech, never a header), "depends_on" (array of earlier 1-based event positions for stated causes).

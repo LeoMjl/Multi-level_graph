@@ -170,8 +170,8 @@ python examples/trace_memory.py --city Paris --update-city Lisbon
 | --- | --- | --- | --- |
 | 工具调用 | `M3/` | [运行脚本](M3/scripts/run_toolbench.sh) | [任务调度](M3/src/mlg/stabletoolbench/progressive_graph.py) · [依赖选择](M3/src/mlg/stabletoolbench/dependency_builder.py) |
 | 长篇写作 | `M5/` | [生成脚本](M5/methods/TaskGraph/run.py) | [章节记忆](M5/methods/TaskGraph/src/mlg/m5/taskgraph_novel.py) · [上下文构建](M5/methods/TaskGraph/src/mlg/m5/taskgraph_prompt_projection.py) |
-| 交互历史问答 | `M1/` | [问答脚本](M1/scripts/run_transition_flash.py) | [冻结图构建](M1/scripts/freeze_graphs.py) · [检索](M1/src/mlg/methods/paths.py) |
-| 对话摘要 | `M2/` | [运行脚本](M2/run.py) | [说话人时间线](M2/src/mlg/methods/locomo_taskgraph.py) · [评分核对](M2/scripts/check_fact_p.py) |
+| 交互历史问答 | `M1/` | [问答脚本](M1/scripts/run_transition_flash.py) | [冻结图构建](M1/scripts/freeze_graphs.py) · [构图提示词](M1/prompts/) · [检索](M1/src/mlg/methods/paths.py) |
+| 对话摘要 | `M2/` | [运行脚本](M2/run.py) | [说话人时间线](M2/src/mlg/methods/locomo_taskgraph.py) · [构图提示词](M2/prompts/) · [评分核对](M2/scripts/check_fact_p.py) |
 
 ## 引用
 

@@ -170,8 +170,8 @@ Start with [environment setup and local checks](docs/running.md). Each task has 
 | --- | --- | --- | --- |
 | Tool use | `M3/` | [Runner](M3/scripts/run_toolbench.sh) | [Scheduler](M3/src/mlg/stabletoolbench/progressive_graph.py) · [Dependency selection](M3/src/mlg/stabletoolbench/dependency_builder.py) |
 | Long-form writing | `M5/` | [Writer](M5/methods/TaskGraph/run.py) | [Chapter memory](M5/methods/TaskGraph/src/mlg/m5/taskgraph_novel.py) · [Context assembly](M5/methods/TaskGraph/src/mlg/m5/taskgraph_prompt_projection.py) |
-| Interaction history QA | `M1/` | [Reader](M1/scripts/run_transition_flash.py) | [Graph construction](M1/scripts/freeze_graphs.py) · [Retrieval](M1/src/mlg/methods/paths.py) |
-| Dialogue summarization | `M2/` | [Runner](M2/run.py) | [Speaker timeline](M2/src/mlg/methods/locomo_taskgraph.py) · [Scoring](M2/scripts/check_fact_p.py) |
+| Interaction history QA | `M1/` | [Reader](M1/scripts/run_transition_flash.py) | [Graph construction](M1/scripts/freeze_graphs.py) · [Model prompts](M1/prompts/) · [Retrieval](M1/src/mlg/methods/paths.py) |
+| Dialogue summarization | `M2/` | [Runner](M2/run.py) | [Speaker timeline](M2/src/mlg/methods/locomo_taskgraph.py) · [Model prompts](M2/prompts/) · [Scoring](M2/scripts/check_fact_p.py) |
 
 ## Citation
 

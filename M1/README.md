@@ -1,17 +1,19 @@
 # LongMemEval-V2-Text
 
-Run the following commands from `M1`. The graph builder reads ordered history turns and writes one graph per history. The routed reader validates the source history and graph counts before retrieving evidence for each question.
+Run the commands from `M1`. DeepSeek V4 Flash extracts ordered trajectories, state summaries and source evidence from the visible history using the [system prompt](prompts/LongMemEval-system.txt) and [user prompt](prompts/LongMemEval-user.txt). The builder checks state coverage and order, links the returned records to their source turns and freezes one graph per history. Evaluation questions and answers are excluded from graph construction.
 
 ## Prepare histories and freeze the graphs
+
+Set `OPENROUTER_API_KEY` for graph extraction. The `--generate` option sends history batches to DeepSeek V4 Flash through OpenRouter and incurs provider charges.
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path src).Path
 python run.py fetch
 python run.py prepare
-python scripts/freeze_graphs.py
+python scripts/freeze_graphs.py --generate
 ```
 
-The graph builder writes to `results/dynamic_pair_luna/graphs`. It validates existing graphs on repeat runs. Keep each graph together with its metadata file.
+The builder stores model responses in `results/longmemeval/calls` and graph files with their manifests in `results/longmemeval/graphs`. Run `python scripts/freeze_graphs.py` without `--generate` to validate existing graphs or assemble them from cached model responses offline. Missing model responses stop the offline build. Keep each graph together with its manifest.
 
 ## Run the reader
 

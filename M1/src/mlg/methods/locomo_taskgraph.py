@@ -99,28 +99,6 @@ def normalize_locomo_graph_events(raw: dict, payload: dict) -> list[dict[str, An
     return output
 
 
-def deterministic_locomo_graph_events(payload: dict) -> list[dict[str, Any]]:
-    """Small deterministic substitute used only by fake-LLM smoke tests."""
-    events = []
-    for ordinal, message in enumerate(payload.get("history", []), start=1):
-        metadata = message.get("metadata", {})
-        body = _message_body(str(message.get("content", ""))).strip()
-        speaker = str(metadata.get("speaker", "")).strip()
-        if speaker and body:
-            turn = int(message.get("turn_index") or ordinal)
-            events.append(
-                {
-                    "source_id": f"E{len(events) + 1}",
-                    "speaker": speaker,
-                    "date": str(metadata.get("session_date", "")),
-                    "event": trim_text(body, max_chars=600),
-                    "evidence_turns": [turn],
-                    "depends_on": [],
-                }
-            )
-    return events
-
-
 def build_locomo_event_graph(payload: dict, events: list[dict[str, Any]]) -> TaskGraph:
     """Persist compact events and the complete raw evidence without query data."""
     graph = TaskGraph()

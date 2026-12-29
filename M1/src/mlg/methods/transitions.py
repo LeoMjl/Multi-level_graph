@@ -4,7 +4,8 @@ from collections import Counter
 
 from mlg.graph import EdgeType, NodeLevel
 from mlg.methods.base import Method, token_encoder
-from mlg.methods.ours import build_longmemeval_v2_graph, longmemeval_retrieval_query
+from mlg.methods.longmem_graph import frozen_graph
+from mlg.methods.ours import longmemeval_retrieval_query
 
 
 # Function words are rare in UI trees, so their IDF can exceed a real field's.
@@ -35,11 +36,9 @@ def _terms(text):
 
 
 class TransitionIndex:
-    def __init__(self, history, *, graph=None):
+    def __init__(self, history, *, graph):
         from sklearn.feature_extraction.text import TfidfVectorizer
 
-        if graph is None:
-            graph = build_longmemeval_v2_graph({"history": history})
         before = {e.target_id: e.source_id for e in graph.edges if e.edge_type == EdgeType.MAINLINE}
         turns = {int(h.get("turn_index") or i): h["content"] for i, h in enumerate(history, 1)}
         self.states = []
@@ -155,7 +154,7 @@ class TransitionMethod(Method):
     name = "ours_transition"
 
     def _index(self, history, signature):
-        return TransitionIndex(history)
+        return TransitionIndex(history, graph=frozen_graph(history, signature))
 
     def _predict_from_payload(self, payload):
         key = self.shared_haystack_key(payload)

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from mlg.methods import METHODS
 from mlg.methods.focused import FocusedIndex, _lines, intent
 from mlg.methods.hybrid import HybridIndex, route
-from mlg.methods.ours import build_longmemeval_v2_graph
+from mlg.methods.trajectory_records import from_model_records
 from mlg.methods.paths import PathIndex, path_route, _parts, _path
 from mlg.methods.semantic import SemanticIndex, _articles
 from mlg.methods.transitions import TransitionIndex, token_encoder
@@ -26,13 +26,21 @@ class TransitionTests(unittest.TestCase):
             "[90] textbox 'Search'",
         ]
         cls.history = [dict(role="tool", content=s, turn_index=i) for i, s in enumerate(records, 1)]
-        cls.idx = TransitionIndex(cls.history)
-        graph = build_longmemeval_v2_graph({"history": cls.history})
-        with patch("mlg.methods.transitions.build_longmemeval_v2_graph", side_effect=AssertionError):
-            cls.hybrid = HybridIndex(cls.history, graph=graph)
-            cls.focused = FocusedIndex(cls.history, graph=graph)
-            cls.semantic = SemanticIndex(cls.history, graph=graph)
-            cls.paths = PathIndex(cls.history, graph=graph)
+        cls.records = [
+            ({"trajectory_id": "a", "states": [
+                {"state_index": 0, "summary": "Filters shown", "evidence": "button 'Filters'"},
+                {"state_index": 1, "summary": "Recent shown", "evidence": "menuitem 'Recent'"},
+            ]}, "a" * 64),
+            ({"trajectory_id": "b", "states": [
+                {"state_index": 0, "summary": "Search shown", "evidence": "textbox 'Search'"},
+            ]}, "b" * 64),
+        ]
+        graph, _ = from_model_records(cls.history, cls.records)
+        cls.idx = TransitionIndex(cls.history, graph=graph)
+        cls.hybrid = HybridIndex(cls.history, graph=graph)
+        cls.focused = FocusedIndex(cls.history, graph=graph)
+        cls.semantic = SemanticIndex(cls.history, graph=graph)
+        cls.paths = PathIndex(cls.history, graph=graph)
 
     def test_path_intent_and_compaction(self):
         self.assertEqual(path_route("Which link do I click?"), "workflow")
@@ -112,9 +120,10 @@ class TransitionTests(unittest.TestCase):
             source = root / "m1/histories/0123456789abcdefabcd.jsonl"
             source.parent.mkdir(parents=True)
             source.write_text("\n".join(map(json.dumps, self.history)), encoding="utf8")
-            with patch("mlg.methods.hybrid.PROCESSED_DIR", root):
-                freeze(source, root / "graphs")
-                with patch("freeze_graphs.build_longmemeval_v2_graph", side_effect=AssertionError):
+            with patch("mlg.methods.longmem_graph.PROCESSED_DIR", root):
+                with patch("freeze_graphs.model_records", return_value=self.records):
+                    freeze(source, root / "graphs")
+                with patch("freeze_graphs.model_records", side_effect=AssertionError):
                     freeze(source, root / "graphs")
                 source.write_text(source.read_text().replace("Filters", "Search"), encoding="utf8")
                 with self.assertRaisesRegex(ValueError, "hash mismatch"):

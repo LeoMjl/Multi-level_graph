@@ -26,7 +26,6 @@ from mlg.methods.locomo_taskgraph import (
     LOCOMO_GRAPH_KIND,
     LOCOMO_QUERY_CONTEXT_TOKENS,
     build_locomo_event_graph,
-    deterministic_locomo_graph_events,
     locomo_graph_build_context,
     locomo_graph_build_prompts,
     locomo_selection_prompts,
@@ -38,7 +37,6 @@ from mlg.methods.longmem_retrieval import (
     rank_state_seed_ids,
     rank_trajectory_candidates,
 )
-from mlg.methods.memory_units import atomic_units_from_history
 from mlg.methods.vector_cache import (
     build_vector_cache_spec,
     fake_vector_cache_metadata,
@@ -154,6 +152,8 @@ class OursMethod(Method):
 
     def _locomo_graph_for_query(self, payload: dict) -> tuple[TaskGraph, dict]:
         """Cache the frozen conversation, independent of the speaker query."""
+        if self.fake_llm:
+            raise ValueError("LoCoMo graph construction requires a configured language model")
         profile = (LOCOMO_GRAPH_KIND, self.fake_llm, self.runtime.provider, self.model,
                    self.runtime.temperature, self.runtime.thinking_mode,
                    LOCOMO_BUILD_OUTPUT_TOKENS, locomo_graph_build_prompts(""))
@@ -169,10 +169,7 @@ class OursMethod(Method):
 
         spec = build_taskgraph_cache_spec(self.runtime, graph_kind=LOCOMO_GRAPH_KIND, haystack_key=key)
         start = time.perf_counter()
-        if self.fake_llm:
-            graph, meta = None, {"graph_cache_status": "smoke", "graph_cache_hit": False}
-        else:
-            graph, meta = load_taskgraph_cache(spec)
+        graph, meta = load_taskgraph_cache(spec)
         load_ms = (time.perf_counter() - start) * 1_000
         hit, build_ms = graph is not None, 0.0
         if graph is None:
@@ -182,7 +179,7 @@ class OursMethod(Method):
                 graph = build_locomo_event_graph(payload, events)
                 if extraction.get("graph_build_error"):
                     meta["graph_cache_status"] = "build_failed"
-                elif not self.fake_llm:
+                else:
                     meta = persist_taskgraph_cache(spec, graph)
                 meta.update(extraction)
             build_ms = self._phase_timings["memory_build_time_ms"]
@@ -197,9 +194,6 @@ class OursMethod(Method):
         return graph, meta
 
     def _extract_locomo_graph_events(self, payload: dict) -> tuple[list[dict], dict]:
-        if self.fake_llm:
-            events = deterministic_locomo_graph_events(payload)
-            return events, dict(graph_extraction_mode="deterministic_fake_llm", graph_event_count=len(events))
         meta = {"graph_extraction_mode": "llm_query_independent_all_speakers"}
         if not self.can_call_llm():
             return [], dict(meta, graph_build_error=f"LLM API is not configured ({self.runtime.api_key_env})")
@@ -511,226 +505,40 @@ VALID_STAGE_LABELS = ("memory_retrieval", "web_action", "tool_execution", "task_
 
 
 def build_graph_from_payload(payload: dict) -> TaskGraph:
-    sidecar_graph = payload.get("sidecar", {}).get("visible_graph", {})
-    if sidecar_graph.get("nodes"):
-        try:
-            return TaskGraph.from_dict({
-                "schema": "taskgraph-v1",
-                "nodes": sidecar_graph.get("nodes", []),
-                "edges": sidecar_graph.get("edges", []),
-            })
-        except Exception:
-            pass
-
     if str(payload.get("dataset", "")).startswith("LongMemEval-V2"):
         return build_longmemeval_v2_graph(payload)
-    if str(payload.get("metadata", {}).get("task_type", "")) == "locomo_event_summarization":
-        return build_locomo_event_graph(payload, deterministic_locomo_graph_events(payload))
-
-    graph = TaskGraph()
-    history_texts = [str(item.get("content", "")) for item in payload.get("history", [])]
-    stage_name = infer_stage(payload["query"], history_texts) or "memory_retrieval"
-    task_id = graph.add_node(
-        NodeLevel.L1,
-        content=f"{payload['dataset']} task: {payload['query'][:120]}",
-        turn_index=0,
-        path="T1",
-        status=NodeStatus.ACTIVE,
-    )
-    stage_id = graph.add_node(
-        NodeLevel.L2,
-        content=stage_name,
-        turn_index=0,
-        path="T1.S1",
-        status=NodeStatus.ACTIVE,
-        metadata={"stage": stage_name, "progression": []},
-    )
-    graph.add_edge(task_id, stage_id, EdgeType.INCLUSION)
-    prev_step = ""
-    for idx, msg in enumerate(payload["history"], start=1):
-        turn_index = int(msg.get("turn_index") or idx)
-        content = msg.get("content", "")
-        step_id = graph.add_node(
-            NodeLevel.L3,
-            content=f"{msg.get('role', 'user')} turn {idx}",
-            turn_index=turn_index,
-            path=f"T1.S1.Step{idx}",
-            status=NodeStatus.DONE,
-            value=content,
-        )
-        graph.add_edge(stage_id, step_id, EdgeType.INCLUSION)
-        if prev_step:
-            graph.add_edge(prev_step, step_id, EdgeType.MAINLINE)
-        prev_step = step_id
-        for fact_idx, fact in enumerate(extract_l4_items(content), start=1):
-            item_id = graph.add_node(
-                NodeLevel.L4,
-                content=str(fact["content"]),
-                turn_index=turn_index,
-                path=f"T1.S1.Step{idx}.Item{fact_idx}",
-                status=NodeStatus.DONE,
-                value=str(fact["value"]),
-                sub_type=str(fact["sub_type"]),
-                is_global=bool(fact["is_global"]),
-            )
-            graph.add_edge(step_id, item_id, EdgeType.INCLUSION)
-            graph.add_edge(item_id, step_id, EdgeType.DEPENDENCY, {"reason": "extracted_from_history"})
-            for prior_id in find_prior_related_l4(graph, item_id):
-                graph.add_edge(prior_id, item_id, EdgeType.DEPENDENCY, {"reason": "lexical_related_l4"})
-    return graph
-
-
-def _memory_unit_record(unit) -> dict:
-    return {
-        "unit_id": unit.unit_id,
-        "text": unit.text,
-        "embedding_text": unit.embedding_text,
-        "fragment_index": unit.fragment_index,
-        "fragment_count": unit.fragment_count,
-        "kind": unit.kind,
-    }
-
-
-def _state_provenance_summary(text: str, trajectory_id: str, state_index: str) -> str:
-    """Build a deterministic state header without summarizing through an LLM."""
-    selected = [f"[trajectory_id={trajectory_id} state_index={state_index}]"]
-    seen = {selected[0].lower()}
-    for label in ("URL:", "Action:", "Thought:", "Page:"):
-        line = next(
-            (item.strip() for item in text.splitlines() if item.strip().startswith(label)),
-            "",
-        )
-        if line and line.lower() not in seen:
-            selected.append(line)
-            seen.add(line.lower())
-    root = next(
-        (item.strip() for item in text.splitlines() if "RootWebArea " in item),
-        "",
-    )
-    if root and not any(item.startswith("Page:") for item in selected):
-        selected.append(f"Page: {root}")
-    return trim_text("\n".join(selected), max_chars=2_000)
+    if payload.get("metadata", {}).get("task_type") == "locomo_event_summarization":
+        raise ValueError("Use the LoCoMo event extraction pipeline to construct this graph")
+    visible = payload.get("sidecar", {}).get("visible_graph", {})
+    if not visible.get("nodes"):
+        raise ValueError("Expected an observable graph in the task payload")
+    return TaskGraph.from_dict({
+        "schema": "taskgraph-v1", "nodes": visible["nodes"], "edges": visible.get("edges", []),
+    })
 
 
 def build_longmemeval_v2_graph(payload: dict) -> TaskGraph:
-    """Build trajectory -> state graph while retaining atomic fragments in metadata.
+    """Read the model graph prepared by the LongMemEval experiment."""
+    from mlg.config import PROJECT_ROOT
 
-    Atomic RAG and Ours still index the exact same ``MemoryUnit`` sequence.  Ours
-    maps every fragment to one state node, so MAINLINE represents state transitions
-    rather than tokenizer-driven fragment boundaries.
-    """
-    graph = TaskGraph()
-    task_id = graph.add_node(
-        NodeLevel.L1,
-        content="LongMemEval-V2 shared trajectory memory",
-        turn_index=0,
-        path="T1",
-        status=NodeStatus.ACTIVE,
-    )
-    stage_id = graph.add_node(
-        NodeLevel.L2,
-        content="memory_retrieval",
-        turn_index=0,
-        path="T1.S1",
-        status=NodeStatus.ACTIVE,
-        metadata={"stage": "memory_retrieval", "progression": []},
-    )
-    graph.add_edge(task_id, stage_id, EdgeType.INCLUSION)
-    current_trajectory_node = ""
-    previous_trajectory_node = ""
-    previous_state_node = ""
-    previous_state_key = ""
-    current_state_node = ""
-    state_ordinal = 0
-    for idx, unit in enumerate(atomic_units_from_history(payload.get("history", [])), start=1):
-        if unit.kind == "trajectory_header":
-            state_ordinal = 0
-            previous_state_node = ""
-            previous_state_key = ""
-            current_state_node = ""
-            current_trajectory_node = graph.add_node(
-                NodeLevel.L3,
-                content=f"Trajectory {unit.trajectory_id}",
-                turn_index=unit.turn_index,
-                path=f"T1.S1.Trajectory{idx}",
-                status=NodeStatus.DONE,
-                value=unit.text,
-                sub_type="Trajectory",
-                metadata={
-                    "trajectory_id": unit.trajectory_id,
-                    "memory_units": [_memory_unit_record(unit)],
-                    "source_fragment_count": 1,
-                    "memory_unit_kind": "trajectory_header",
-                },
-            )
-            graph.add_edge(stage_id, current_trajectory_node, EdgeType.INCLUSION)
-            if previous_trajectory_node:
-                graph.add_edge(previous_trajectory_node, current_trajectory_node, EdgeType.MAINLINE)
-            previous_trajectory_node = current_trajectory_node
-            continue
-
-        if not current_trajectory_node:
-            # A malformed history may start with a state. This parent is structural
-            # only and deliberately excluded from the shared atomic dense index.
-            current_trajectory_node = graph.add_node(
-                NodeLevel.L3,
-                content=f"Trajectory {unit.trajectory_id}",
-                turn_index=unit.turn_index,
-                path=f"T1.S1.Trajectory{idx}",
-                status=NodeStatus.DONE,
-                sub_type="Trajectory",
-                metadata={"trajectory_id": unit.trajectory_id, "synthetic": True},
-            )
-            graph.add_edge(stage_id, current_trajectory_node, EdgeType.INCLUSION)
-            if previous_trajectory_node:
-                graph.add_edge(previous_trajectory_node, current_trajectory_node, EdgeType.MAINLINE)
-            previous_trajectory_node = current_trajectory_node
-        state_key = f"{unit.trajectory_id}:{unit.state_index}"
-        if state_key != previous_state_key:
-            state_ordinal += 1
-            summary = _state_provenance_summary(
-                unit.text,
-                unit.trajectory_id,
-                unit.state_index,
-            )
-            current_state_node = graph.add_node(
-                NodeLevel.L4,
-                content=f"State {unit.state_index or state_ordinal}",
-                turn_index=unit.turn_index,
-                path=f"{graph.nodes[current_trajectory_node].path}.State{state_ordinal}",
-                status=NodeStatus.DONE,
-                value=summary,
-                sub_type="TrajectoryState",
-                metadata={
-                    "trajectory_id": unit.trajectory_id,
-                    "state_index": unit.state_index,
-                    "state_ordinal": state_ordinal,
-                    "memory_units": [],
-                    "source_fragment_count": 0,
-                    "memory_unit_kind": "trajectory_state_group",
-                },
-            )
-            graph.add_edge(current_trajectory_node, current_state_node, EdgeType.INCLUSION)
-            graph.add_edge(
-                current_state_node,
-                current_trajectory_node,
-                EdgeType.DEPENDENCY,
-                {"reason": "state_of_trajectory"},
-            )
-            if previous_state_node:
-                graph.add_edge(
-                    previous_state_node,
-                    current_state_node,
-                    EdgeType.MAINLINE,
-                    {"reason": "state_transition"},
-                )
-            previous_state_node = current_state_node
-        graph.nodes[current_state_node].metadata["memory_units"].append(
-            _memory_unit_record(unit)
-        )
-        graph.nodes[current_state_node].metadata["source_fragment_count"] += 1
-        previous_state_key = state_key
-    return graph
+    key = payload.get("history_ref", {}).get("signature", "")
+    if not re.fullmatch(r"[0-9a-f]{20}", key):
+        raise ValueError("A prepared LongMemEval history is required")
+    root = PROJECT_ROOT.parent / "M1"
+    base = root / "results" / "longmemeval" / "graphs" / key
+    meta = json.loads(base.with_suffix(".meta.json").read_bytes())
+    data = base.with_suffix(".json").read_bytes()
+    source = root / "data" / "processed" / "m1" / "histories" / f"{key}.jsonl"
+    if (meta["history_key"] != key or meta.get("model") != "deepseek/deepseek-v4-flash"
+            or hashlib.sha256(data).hexdigest() != meta["graph_sha256"]
+            or hashlib.sha256(source.read_bytes()).hexdigest() != meta["source_identity"]["history_sha256"]):
+        raise ValueError("LongMemEval model graph provenance mismatch")
+    with source.open(encoding="utf8") as stream:
+        for turn, line in zip(payload["history"], stream, strict=True):
+            row = json.loads(line)
+            if any(turn[k] != row[k] for k in ("turn_index", "role", "content")):
+                raise ValueError("History differs from the frozen graph source")
+    return TaskGraph.from_dict(json.loads(data))
 
 
 def build_longmemeval_graph_index(graph: TaskGraph) -> GraphMemoryIndex:
@@ -2089,25 +1897,6 @@ def retrieve_longmemeval_graph_context(
     return evidence, metadata
 
 
-def extract_l4_items(text: str) -> list[dict[str, object]]:
-    items: list[dict[str, object]] = []
-    if not text:
-        return items
-    for sentence in re.split(r"(?<=[.!?。！？])\s+", text):
-        clean = sentence.strip()
-        if not clean:
-            continue
-        lower = clean.lower()
-        sub_type = "Variable"
-        is_global = False
-        if any(marker in lower for marker in ("must", "should", "require", "constraint", "use ", "必须", "要求", "约束")):
-            sub_type = "Constraint"
-            is_global = any(marker in lower for marker in ("must", "必须", "global", "全局"))
-        if len(clean) <= 360:
-            items.append({"content": clean[:80], "value": clean, "sub_type": sub_type, "is_global": is_global})
-    return items[:12]
-
-
 def add_query_node(graph: TaskGraph, payload: dict) -> str:
     active_stage = next((node for node in graph.nodes.values() if node.level == NodeLevel.L2 and node.status == NodeStatus.ACTIVE), None)
     if active_stage is None:
@@ -2198,12 +1987,7 @@ def recover_dependencies(graph: TaskGraph, evidence: list[str], target_id: str =
     stage_node = next((n for n in graph.nodes.values() if n.level == NodeLevel.L2), None)
     stage_target_id = stage_node.node_id if stage_node else target_id
 
-    # 1. Real conversation-fact L4 nodes (from history, not injected progress msgs).
-    #    These come FIRST because gold dependencies point source at verbatim conversation
-    #    quotes that span a whole turn (multi-sentence). extract_l4_items splits each
-    #    turn into single-sentence L4 nodes, so we group by turn_index and concatenate
-    #    the sentences back into a full-turn fragment that the semantic judge can match
-    #    against a gold quote covering the same turn.
+    # Reassemble conversation evidence in source-turn order.
     if stage_target_id:
         turn_facts: dict[int, list] = {}
         for node in graph.nodes.values():
@@ -2237,24 +2021,6 @@ def recover_dependencies(graph: TaskGraph, evidence: list[str], target_id: str =
             })
 
     return deps[:10]
-
-
-def find_prior_related_l4(graph: TaskGraph, node_id: str, max_edges: int = 2) -> list[str]:
-    node = graph.nodes[node_id]
-    terms = content_terms(node.value or node.content)
-    if not terms:
-        return []
-    scored = []
-    for candidate in graph.nodes.values():
-        if candidate.node_id == node_id or candidate.level != NodeLevel.L4:
-            continue
-        if candidate.turn_index > node.turn_index:
-            continue
-        overlap = len(terms & content_terms(candidate.value or candidate.content))
-        if overlap >= 2:
-            scored.append((overlap, candidate.node_id))
-    scored.sort(reverse=True)
-    return [item_id for _, item_id in scored[:max_edges]]
 
 
 def content_terms(text: str) -> set[str]:

@@ -1,19 +1,14 @@
 """Reuse the trajectory graph for page lookup, state changes and action traces."""
-import hashlib
-import json
 import re
-from pathlib import Path
 
-from mlg.config import PROCESSED_DIR, RESULTS_DIR
-from mlg.graph import NodeLevel, TaskGraph
+from mlg.graph import NodeLevel
+from mlg.methods.longmem_graph import frozen_graph
 from mlg.methods.base import token_encoder
 from mlg.methods.ours import (
     build_longmemeval_graph_index, longmemeval_retrieval_query,
     prepare_longmemeval_candidates, retrieve_longmemeval_graph_context,
 )
 from mlg.methods.transitions import TransitionIndex, TransitionMethod, _terms
-
-ARCHIVE = RESULTS_DIR / "dynamic_pair_luna" / "graphs"
 
 
 def _stem(question):
@@ -33,27 +28,6 @@ def route(question):
                  r"switch(?:ing)?|changes?|changed|newly|remain\w*|automatically)\b", stem):
         return "transition"
     return "fact"
-
-
-def frozen_graph(history, signature, directory=ARCHIVE):
-    """Validate the recorded source and the caller's visible turns before reuse."""
-    if not re.fullmatch(r"[0-9a-f]{20}", signature):
-        raise ValueError("Expected a prepared LongMemEval history signature")
-    base = Path(directory) / signature
-    meta = json.loads(base.with_suffix(".meta.json").read_text(encoding="utf8"))
-    digest = hashlib.sha256()
-    with (PROCESSED_DIR / "m1" / "histories" / f"{signature}.jsonl").open("rb") as stream:
-        for line, turn in zip(stream, history, strict=True):
-            digest.update(line)
-            src = json.loads(line)
-            if any(turn[k] != src[k] for k in ("turn_index", "role", "content")):
-                raise ValueError("History differs from the frozen graph source")
-    if meta["history_key"] != signature or digest.hexdigest() != meta["source_identity"]["history_sha256"]:
-        raise ValueError("Frozen graph source hash mismatch")
-    graph = TaskGraph.from_dict(json.loads(base.with_suffix(".json").read_text(encoding="utf8")))
-    if len(graph.nodes) != sum(meta["nodes_by_level"].values()) or len(graph.edges) != sum(meta["edges_by_type"].values()):
-        raise ValueError("Incomplete archived graph")
-    return graph
 
 
 def action_step(head):

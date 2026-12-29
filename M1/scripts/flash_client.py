@@ -1,4 +1,4 @@
-"""Pinned V4 Flash calls for the Dynamic diagnostic. No model fallback."""
+"""DeepSeek V4 Flash graph extraction and request cache."""
 import hashlib
 import json
 import os

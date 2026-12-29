@@ -27,9 +27,8 @@ def prepare(out, episodes=None):
 def prepare_groups(groups, *, method="ours_transition"):
     """Index each history once, even when producing multiple evaluation splits."""
     from mlg.methods import METHODS
-    from mlg.methods.hybrid import frozen_graph
-    use_graph = method != "ours_transition"
-    Index = METHODS[method].index_type if use_graph else TransitionIndex
+    from mlg.methods.longmem_graph import frozen_graph
+    Index = TransitionIndex if method == "ours_transition" else METHODS[method].index_type
     manifests = {out: [] for out in groups}
     for out in groups:
         (out / "prompts").mkdir(parents=True, exist_ok=True)
@@ -38,8 +37,7 @@ def prepare_groups(groups, *, method="ours_transition"):
     for path in sorted({e["history_ref"]["path"] for _, _, e in work}, reverse=True):
         with (DATA / path).open(encoding="utf-8") as stream:
             history = list(map(json.loads, stream))
-        index = (Index(history, graph=frozen_graph(history, Path(path).stem))
-                 if use_graph else TransitionIndex(history))
+        index = Index(history, graph=frozen_graph(history, Path(path).stem))
         del history
         print(path, "indexed", flush=True)
         for out, i, e in work:
@@ -58,8 +56,9 @@ def prepare_groups(groups, *, method="ours_transition"):
                 raise ValueError(f"Stale prompt at {target}")
             row = dict(number=i, episode_id=e["episode_id"], nodes=list(evidence),
                        tokens=tokens, sha256=hashlib.sha256(text.encode()).hexdigest())
-            if use_graph:
-                row.update(method=method, route=Index.router(e["query"]), graph=Path(path).stem)
+            row.update(method=method, graph=Path(path).stem)
+            if method != "ours_transition":
+                row["route"] = Index.router(e["query"])
             manifests[out].append(row)
         del index
     for out, manifest in manifests.items():

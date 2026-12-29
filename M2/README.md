@@ -1,10 +1,10 @@
 # LoCoMo
 
-Run the commands from `M2`. The evaluation covers 20 speaker targets from 10 conversations. TaskGraph builds a shared graph for each conversation before selecting the target speaker. The graph links events to the utterances that support them.
+Run the commands from `M2`. The evaluation covers 20 speaker targets from 10 conversations. TaskGraph builds a shared graph for each conversation before selecting the target speaker. The graph links events to the utterances that support them. DeepSeek V4 Flash reads the conversation using the [system prompt](prompts/LoCoMo-system.txt) and [user prompt](prompts/LoCoMo-user.txt).
 
 ## Prepare and run
 
-Set `DEEPSEEK_API_KEY` for the reader and judge. The model profiles in `model_config.example.json` specify the endpoints and credential variables. Live generation and judging incur provider charges.
+Set `DEEPSEEK_API_KEY` for graph construction, summarization and judging. The model profiles in `model_config.example.json` specify the endpoints and credential variables. Live generation and judging incur provider charges.
 
 ```powershell
 python run.py fetch

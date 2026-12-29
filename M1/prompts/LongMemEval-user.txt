@@ -1,0 +1,4 @@
+Interaction trajectories:
+{history}
+
+Return JSON only as {"trajectories":[{"trajectory_id":"...","states":[{"state_index":1,"summary":"concise standalone state","evidence":"source content"}]}]}. Preserve the original order, do not merge states from different trajectories, and do not add information absent from the supplied history.
