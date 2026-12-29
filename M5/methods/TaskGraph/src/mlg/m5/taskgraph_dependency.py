@@ -60,19 +60,27 @@ class PaperDependencyBuilder:
         stable = {
             node.node_id for node in historical if _same_state_key(node, target)
         }
-        semantic_ranked = nsmallest(
-            self.config.semantic_top_k,
-            (
-                (score, node_id) for node_id, score in semantic_scores.items()
-                if score >= self.config.semantic_threshold
-            ),
-            key=lambda item: (-item[0], insertion[item[1]], item[1]),
-        )
-        semantic = {node_id for _, node_id in semantic_ranked} | stable
-        final = structural | ref_active | semantic
+        # Score both branches over the same released history, before merging channels.
         target_terms = _terms(target_text)
+        lexical_scores = {
+            node.node_id: _lexical_score(node, target_terms)
+            for node in historical
+        }
+        dense_ranked = nsmallest(
+            self.config.dense_top_k,
+            (key for key, score in semantic_scores.items() if score >= self.config.semantic_threshold),
+            key=lambda key: (-semantic_scores[key], insertion[key]),
+        )
+        lexical_ranked = nsmallest(
+            self.config.lexical_top_k,
+            (key for key, score in lexical_scores.items() if score > 0 or key in stable),
+            key=lambda key: (key not in stable, -lexical_scores[key], insertion[key]),
+        )
+        hybrid_ranked = list(dict.fromkeys([*dense_ranked, *lexical_ranked]))
+        semantic = set(hybrid_ranked)
+        final = structural | ref_active | semantic
         task_scores = {
-            node_id: _task_relevance(graph.nodes[node_id], target, target_terms)
+            node_id: _task_relevance(graph.nodes[node_id], target, lexical_scores[node_id])
             for node_id in final
         }
         temporal_scores = {
@@ -99,6 +107,7 @@ class PaperDependencyBuilder:
                 "source_id": node_id,
                 "fused_score": fused_scores[node_id],
                 "semantic_score": semantic_scores.get(node_id, 0.0),
+                "lexical_score": lexical_scores[node_id],
                 "task_relevance": task_scores[node_id],
                 "temporal_relevance": temporal_scores[node_id],
                 "insertion_index": insertion[node_id],
@@ -119,6 +128,7 @@ class PaperDependencyBuilder:
                 "source_id": source_id,
                 "candidate_channels": channels,
                 "semantic_score": round(semantic_scores[source_id], 6),
+                "lexical_score": round(lexical_scores[source_id], 6),
                 "task_relevance": round(task_scores[source_id], 6),
                 "temporal_relevance": round(temporal_scores[source_id], 6),
                 "fused_score": round(fused_scores[source_id], 6),
@@ -130,10 +140,9 @@ class PaperDependencyBuilder:
             "fusion_formula": "Cfinal=rank_cap(Vc_union_Vr_union_Cdep)",
             "target_id": target_id,
             "Vc": sorted(structural),
-            "Cdep": [
-                *sorted(stable, key=lambda node_id: insertion[node_id]),
-                *(node_id for _, node_id in semantic_ranked if node_id not in stable),
-            ],
+            "Cdep": hybrid_ranked,
+            "dense_topk": dense_ranked,
+            "lexical_topk": lexical_ranked,
             "Vr": [node.node_id for node in activity_ranked],
             "Cfinal": ranked,
             "candidate_union_count": len(final),
@@ -162,6 +171,8 @@ class PaperDependencyBuilder:
                 "w": self.config.structural_window,
                 "theta": self.config.semantic_threshold,
                 "semantic_top_k": self.config.semantic_top_k,
+                "dense_top_k": self.config.dense_top_k,
+                "lexical_top_k": self.config.lexical_top_k,
                 "candidate_limit": self.config.candidate_limit,
                 "active_pool_limit": self.config.active_pool_limit,
                 "activity_half_life": self.config.activity_half_life,
@@ -347,14 +358,19 @@ def _compact_audit(audit: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _task_relevance(source: Node, target: Node, target_terms: set[str]) -> float:
+def _lexical_score(source: Node, target_terms: set[str]) -> float:
+    if not target_terms:
+        return 0.0
+    terms = _terms(_node_text(source))
+    size = min(len(terms), len(target_terms))
+    return len(terms & target_terms) / size if size else 0.0
+
+
+def _task_relevance(source: Node, target: Node, lexical: float) -> float:
     if _same_state_key(source, target):
         return 1.0
     left, right = set(source.metadata.get("entities", [])), set(target.metadata.get("entities", []))
     entity_score = len(left & right) / len(left | right) if left and right else 0.0
-    terms = _terms(_node_text(source))
-    size = min(len(terms), len(target_terms))
-    lexical = len(terms & target_terms) / size if size else 0.0
     return max(entity_score, lexical)
 
 
@@ -381,6 +397,10 @@ def _node_text(node: Node) -> str:
 
 
 def _terms(text: str) -> set[str]:
+    # A shared graph level is not lexical evidence about the chapter.
+    level, _, body = text.partition("\n")
+    if level in {"L1", "L2", "L3", "L4"}:
+        text = body
     compact = "".join(ch for ch in text.lower() if not ch.isspace())
     return {compact[index:index + 2] for index in range(max(0, len(compact) - 1))}
 

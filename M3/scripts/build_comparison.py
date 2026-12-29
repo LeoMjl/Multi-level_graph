@@ -68,6 +68,7 @@ def main() -> None:
     cot = metric_set(qwen_methods["official_stabletoolbench_cot"]["metrics"])
     rows: list[dict] = []
     measured_sowr = True
+    judges = {}
     for method, label in CANDIDATES:
         summary = load_object(args.output_root / f"{method}_summary.json")
         artifact_audit = load_object(
@@ -83,6 +84,12 @@ def main() -> None:
 
         qwen = metric_set(qwen_methods[method]["metrics"])
         deepseek = metric_set(summary["metrics"])
+        for metric in ("SoPR", "SoWR"):
+            if deepseek[metric] is None:
+                continue
+            judge = summary.get("evaluators", {}).get("SoPR_SoWR", {}).get("judge_model")
+            if not judge or judges.setdefault(metric, judge) != judge:
+                raise ValueError(f"Missing or inconsistent {metric} judge for {method}")
         measured_sowr = measured_sowr and deepseek["SoWR"] is not None
         rows.append({
             "method": method,
@@ -123,8 +130,7 @@ def main() -> None:
             "methods": [label for _, label in CANDIDATES],
         },
         "fixed_judges": {
-            "SoPR": "DeepSeek/deepseek-v4-flash, thinking disabled",
-            "SoWR": "DeepSeek/deepseek-v4-flash, thinking disabled",
+            **judges,
             "FAC": "StableToolBench/Evaluator",
         },
         "primary_endpoint": "FAC",
@@ -137,10 +143,6 @@ def main() -> None:
         "claim_scope": (
             "Backbone sensitivity under a frozen Qwen CoT baseline; model family "
             "and provider change, so this is not pure parameter-count causality."
-        ),
-        "self_judge_caveat": (
-            "The DeepSeek execution backbone shares the SoPR/SoWR judge model name; "
-            "FAC is the primary cross-backbone endpoint."
         ),
         "reference_sha256": sha256(args.reference_json),
         "methods": rows,
@@ -183,10 +185,10 @@ def main() -> None:
             "新实验没有可用的冻结逐题 CoT 候选文件，因此不计算新的 SoWR；"
             "历史 Qwen SoWR 仅作为已冻结结果展示。"
         )
+    judge_note = "，".join(f"{metric} 评审模型为 {name}" for metric, name in judges.items())
     lines.extend([
         "",
-        "主判据为 FAC。" + sowr_note + "DeepSeek 同时作为执行模型和 SoPR/SoWR "
-        "裁判，相关指标可能存在自评偏差。模型家族与服务实现同时变化，结果不能单独归因于参数规模。",
+        "主判据为 FAC。" + sowr_note + (judge_note + "。" if judge_note else ""),
         "",
     ])
     args.output_json.write_text(

@@ -83,8 +83,9 @@ records updates and their token use. These tokens are included in
 `query_budget.tokens`. The artifact audit averages tokens, model calls,
 business calls and execution time across queries, including budget stops.
 To include SoPR, set `API_POOL_FILE` and `EVAL_MODEL`.
-For SoWR, also place the shared CoT reference under
-`converted/official_stabletoolbench_cot`, or set `SKIP_SOWR=1` for SoPR and FAC.
+For SoWR, place the shared CoT reference under `converted/official_stabletoolbench_cot`
+and score CoT with the same judge in each output directory first.
+Set `SKIP_SOWR=1` for SoPR and FAC alone.
 
 ### Dependency selection
 
@@ -105,9 +106,21 @@ records the dense and lexical lists, channel membership and the final selection.
 
 ## Official evaluation
 
+The SoPR and SoWR judge defaults to `gpt-5.6-sol`. Set `API_POOL_FILE` to a
+StableToolBench API pool whose endpoint serves this model. The scripts pass
+`EVAL_MODEL` to the official evaluator. FAC uses `stabletoolbench/Evaluator`.
+Use a separate output root per judge to preserve existing scores. Without
+an API pool the Bash launcher computes FAC only.
+
+Score the CoT reference first. For SoPR the evaluator judges each retained
+trajectory three times and averages the round scores. Solved, Unsure and
+Unsolved receive 1, 0.5 and 0. For SoWR the launcher alternates the two
+candidates between rounds and records the presentation order.
+
 ```bash
-METHOD=ours bash scripts/evaluate_official.sh
+export EVAL_MODEL=gpt-5.6-sol
 METHOD=cot bash scripts/evaluate_official.sh
+METHOD=ours bash scripts/evaluate_official.sh
 METHOD=dfs bash scripts/evaluate_official.sh
 ```
 

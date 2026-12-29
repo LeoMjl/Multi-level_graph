@@ -13,10 +13,8 @@ param(
     [string]$Python = "python",
     [Parameter(Mandatory = $true)]
     [string]$EvaluatorApiPool,
-    [string]$EvaluatorModel = "deepseek-v4-flash",
-    [ValidateSet("disabled")]
-    [string]$EvaluatorThinkingMode = "disabled",
-    [double]$EvaluatorTemperature = 0.0,
+    [ValidateNotNullOrEmpty()]
+    [string]$EvaluatorModel = "gpt-5.6-sol",
     [string]$FacModelPath = ""
 )
 
@@ -29,6 +27,8 @@ if (-not $OfficialRoot) {
 if (-not $OutputRoot) {
     $OutputRoot = Join-Path $projectRoot "results\taskgraph"
 }
+$OutputRoot = (Resolve-Path -LiteralPath $OutputRoot).Path
+$OfficialRoot = (Resolve-Path -LiteralPath $OfficialRoot).Path
 $actualCommit = (git -C $OfficialRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $actualCommit -ne $officialCommit) {
     throw "StableToolBench checkout must be pinned to $officialCommit"
@@ -64,15 +64,10 @@ New-Item -ItemType Directory -Force -Path (
 $priorPythonPath = $env:PYTHONPATH
 $priorApiPool = $env:API_POOL_FILE
 $priorEvalModel = $env:EVAL_MODEL
-$priorEvalThinkingMode = $env:EVAL_THINKING_MODE
-$priorEvalTemperature = $env:EVAL_TEMPERATURE
 $env:PYTHONPATH = "$projectRoot\src;$OfficialRoot;$OfficialRoot\toolbench\inference"
-$env:API_POOL_FILE = $EvaluatorApiPool
+$env:API_POOL_FILE = (Resolve-Path -LiteralPath $EvaluatorApiPool).Path
 $env:EVAL_MODEL = $EvaluatorModel
-$env:EVAL_THINKING_MODE = $EvaluatorThinkingMode
-$env:EVAL_TEMPERATURE = $EvaluatorTemperature.ToString(
-    [Globalization.CultureInfo]::InvariantCulture
-)
+Write-Output "StableToolBench SoPR/SoWR judge: $EvaluatorModel"
 try {
     Push-Location "$OfficialRoot\toolbench\tooleval"
     try {
@@ -106,6 +101,7 @@ try {
                 --reference_model $label `
                 --test_ids "$OfficialRoot\solvable_queries\test_query_ids" `
                 --evaluate_times 3 `
+                --overwrite `
                 --test_set $group
         }
         finally { Pop-Location }
@@ -131,7 +127,7 @@ try {
         foreach ($group in $subsets) {
             Push-Location "$OfficialRoot\toolbench\tooleval"
             try {
-                & $Python "eval_preference.py" `
+                & $Python "$PSScriptRoot\evaluate_preference_rounds.py" `
                     --converted_answer_path $convertedBase `
                     --reference_model $reference `
                     --output_model $label `
@@ -151,8 +147,6 @@ finally {
     $env:PYTHONPATH = $priorPythonPath
     $env:API_POOL_FILE = $priorApiPool
     $env:EVAL_MODEL = $priorEvalModel
-    $env:EVAL_THINKING_MODE = $priorEvalThinkingMode
-    $env:EVAL_TEMPERATURE = $priorEvalTemperature
 }
 
 if ($Subset -eq "all") {
@@ -168,8 +162,6 @@ if ($Subset -eq "all") {
         $importArgs += @(
             "--pass-rate-root", $passBase,
             "--sopr-sowr-judge-model", $EvaluatorModel,
-            "--sopr-sowr-thinking-mode", $EvaluatorThinkingMode,
-            "--sopr-sowr-temperature", $EvaluatorTemperature,
             "--output", "$OutputRoot\$label`_summary.json"
         )
         if ($Method -ne "cot") {

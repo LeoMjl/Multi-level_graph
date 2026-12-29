@@ -4,6 +4,7 @@ set -euo pipefail
 PROJECT_ROOT="${PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OFFICIAL_ROOT="${OFFICIAL_ROOT:-${PROJECT_ROOT}/data/raw/repos/stabletoolbench/repository}"
 OUTPUT_ROOT="${OUTPUT_ROOT:-${PROJECT_ROOT}/results/taskgraph}"
+OUTPUT_ROOT="$(cd "$OUTPUT_ROOT" && pwd)"
 MODEL_ROOT="${MODEL_ROOT:-${PROJECT_ROOT}/models}"
 FAC_MODEL="${FAC_MODEL:-Evaluator}"
 VLLM_IMAGE="${VLLM_IMAGE:-vllm/vllm-openai:latest}"
@@ -11,9 +12,7 @@ FAC_IMAGE="${FAC_IMAGE:-m3-fac-evaluator:official}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 METHOD="${METHOD:-ours}"
 EVALUATE_TIMES="${EVALUATE_TIMES:-3}"
-EVAL_MODEL="${EVAL_MODEL:-deepseek-v4-flash}"
-EVAL_THINKING_MODE="${EVAL_THINKING_MODE:-disabled}"
-EVAL_TEMPERATURE="${EVAL_TEMPERATURE:-0}"
+EVAL_MODEL="${EVAL_MODEL:-gpt-5.6-sol}"
 API_POOL_FILE="${API_POOL_FILE:-}"
 SKIP_SOWR="${SKIP_SOWR:-0}"
 
@@ -66,11 +65,9 @@ fi
 
 if [[ -n "$API_POOL_FILE" ]]; then
   [[ -s "$API_POOL_FILE" ]] || { echo "Missing API pool: $API_POOL_FILE" >&2; exit 2; }
-  [[ "$EVAL_THINKING_MODE" == "disabled" ]] || {
-    echo "Formal DeepSeek evaluation requires EVAL_THINKING_MODE=disabled" >&2
-    exit 2
-  }
-  export API_POOL_FILE EVAL_MODEL EVAL_THINKING_MODE EVAL_TEMPERATURE
+  API_POOL_FILE="$(cd "$(dirname "$API_POOL_FILE")" && pwd)/$(basename "$API_POOL_FILE")"
+  export API_POOL_FILE EVAL_MODEL
+  echo "StableToolBench SoPR/SoWR judge: $EVAL_MODEL"
   export PYTHONPATH="${PROJECT_ROOT}/src:${OFFICIAL_ROOT}:${OFFICIAL_ROOT}/toolbench/inference"
   for subset in "${SUBSETS[@]}"; do
     (
@@ -94,7 +91,7 @@ if [[ -n "$API_POOL_FILE" ]]; then
     for subset in "${SUBSETS[@]}"; do
       (
         cd "${OFFICIAL_ROOT}/toolbench/tooleval"
-        "$PYTHON_BIN" eval_preference.py \
+        "$PYTHON_BIN" "${PROJECT_ROOT}/scripts/evaluate_preference_rounds.py" \
           --converted_answer_path "$CONVERTED_ROOT" \
           --reference_model "$REFERENCE" \
           --output_model "$LABEL" \
@@ -108,7 +105,7 @@ if [[ -n "$API_POOL_FILE" ]]; then
     done
   fi
 else
-  echo "API_POOL_FILE is empty: DeepSeek-judged SoPR/SoWR will be skipped"
+  echo "API_POOL_FILE is empty: skipping SoPR and SoWR"
 fi
 
 for container in m3-agent-qwen m3-mirrorapi-llm m3-mirrorapi-server; do
@@ -149,8 +146,6 @@ if [[ -n "$API_POOL_FILE" ]]; then
   IMPORT_ARGS+=(--pass-rate-root "$PASS_ROOT")
   IMPORT_ARGS+=(
     --sopr-sowr-judge-model "$EVAL_MODEL"
-    --sopr-sowr-thinking-mode "$EVAL_THINKING_MODE"
-    --sopr-sowr-temperature "$EVAL_TEMPERATURE"
   )
   if [[ "$METHOD" != "cot" && "$SKIP_SOWR" == "0" ]]; then
     IMPORT_ARGS+=(--preference-root "$PREFERENCE_ROOT" --reference-model "$REFERENCE")

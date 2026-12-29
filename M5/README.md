@@ -6,6 +6,13 @@ history with a 12-chapter structural window, a semantic top-128 pool and an acti
 pool of 100. The judge receives at most 192 candidates. The writer receives complete
 prose blocks in priority order within a 12,000-token memory budget.
 
+Dense and lexical retrieval independently rank the same eligible history.
+The dense list takes up to 64 cosine matches at or above 0.35. The lexical
+list takes up to 64 matches by character bigram overlap, prioritizing exact
+nonempty state keys. Lexical matches do not need to pass the cosine threshold.
+The audit records both lists as `dense_topk` and `lexical_topk` and their
+deduplicated union as `Cdep`. The union enters the three-channel ranking.
+
 Install the dependencies from the repository root:
 
 ```powershell

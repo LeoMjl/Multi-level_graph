@@ -94,6 +94,9 @@ def main() -> None:
             )
             preference_payload = load_official_json(path)
             validate_preference_artifact(preference_payload, path)
+            if any(row.get("judge_model", args.sopr_sowr_judge_model) != args.sopr_sowr_judge_model
+                   for row in preference_payload.values()):
+                raise ValueError(f"Preference judge differs from the requested model in {path}")
             sowr[subset] = official_sowr(
                 preference_payload,
                 reference_model=args.reference_model,
@@ -123,14 +126,20 @@ def main() -> None:
     }
     evaluators: dict[str, object] = {}
     if args.pass_rate_root or args.preference_root:
+        if not args.sopr_sowr_judge_model.strip():
+            raise ValueError("Specify the SoPR/SoWR judge used to produce these results")
         evaluators["SoPR_SoWR"] = {
             "judge_model": args.sopr_sowr_judge_model,
-            "thinking_mode": args.sopr_sowr_thinking_mode,
-            "temperature": args.sopr_sowr_temperature,
             "metric_formula": "official_stabletoolbench",
-            "preference_protocol": PREFERENCE_PROTOCOL,
-            "candidate_order": "alternating_by_round",
         }
+        if args.sopr_sowr_thinking_mode:
+            evaluators["SoPR_SoWR"]["thinking_mode"] = args.sopr_sowr_thinking_mode
+        if args.sopr_sowr_temperature is not None:
+            evaluators["SoPR_SoWR"]["temperature"] = args.sopr_sowr_temperature
+        if args.preference_root:
+            evaluators["SoPR_SoWR"].update(
+                preference_protocol=PREFERENCE_PROTOCOL, candidate_order="alternating_by_round"
+            )
     if args.fac_root:
         evaluators["FAC"] = {
             "judge_model": "stabletoolbench/Evaluator",

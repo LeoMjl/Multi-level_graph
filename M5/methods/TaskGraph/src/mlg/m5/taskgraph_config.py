@@ -18,13 +18,21 @@ class PaperDependencyConfig:
     activity_importance_weight: float = 0.25
     activity_frequency_saturation: float = 3.0
 
+    @property
+    def lexical_top_k(self) -> int:
+        return self.semantic_top_k // 2
+
+    @property
+    def dense_top_k(self) -> int:
+        return self.semantic_top_k - self.lexical_top_k
+
     def __post_init__(self) -> None:
         if self.structural_window < 0:
             raise ValueError("structural_window must be non-negative")
         if not 0.0 <= self.semantic_threshold <= 1.0:
             raise ValueError("semantic_threshold must be between 0 and 1")
-        if self.semantic_top_k < 1 or self.candidate_limit < 1:
-            raise ValueError("dependency candidate limits must be positive")
+        if self.semantic_top_k < 2 or self.candidate_limit < 1:
+            raise ValueError("Reserve at least one candidate per retrieval branch and one shortlist slot")
         if not 1 <= self.active_pool_limit <= 100:
             raise ValueError("active_pool_limit must be between 1 and 100")
         if self.activity_half_life <= 0:

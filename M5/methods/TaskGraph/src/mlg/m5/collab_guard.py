@@ -926,6 +926,22 @@ def _validate_three_channel_union_audit(
         config.get(key) != value for key, value in expected_config.items()
     ):
         errors.append("controller_audit_candidate_config")
+    if ("dense_topk" in dependency or "lexical_topk" in dependency
+            or isinstance(config, dict) and "lexical_top_k" in config):
+        dense = dependency.get("dense_topk")
+        lexical = dependency.get("lexical_topk")
+        if (
+            not isinstance(config, dict)
+            or config.get("dense_top_k") != 64 or config.get("lexical_top_k") != 64
+            or any(
+                not isinstance(branch, list) or len(branch) > 64
+                or not all(isinstance(key, str) and key for key in branch)
+                or len(set(branch)) != len(branch)
+                for branch in (dense, lexical)
+            )
+            or rows["Cdep"] != list(dict.fromkeys([*dense, *lexical]))
+        ):
+            errors.append("controller_audit_hybrid_recall")
     if (
         not isinstance(limit, int) or isinstance(limit, bool) or limit < 1
         or len(final) > limit or not set(final) <= union
