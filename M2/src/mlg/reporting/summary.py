@@ -18,7 +18,7 @@ def summarize_run(run_dir: Path) -> str:
     if not summary_path.exists():
         raise FileNotFoundError(f"Missing summary.json in {run_dir}")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    lines = ["# Multi-level_graph Run Summary", ""]
+    lines = ["# TaskGraph Run Summary", ""]
 
     if _is_nested(summary):
         _render_nested_summary(lines, summary)

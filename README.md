@@ -180,7 +180,6 @@ Use [CITATION.cff](CITATION.cff) to cite the software, or copy the BibTeX entry 
 ```bibtex
 @misc{taskgraph,
   author = {{TaskGraph contributors}},
-  title  = {{TaskGraph}: Dynamic Hierarchical Memory for Long-Horizon Language Model Agents},
-  url    = {https://github.com/LeoMjl/Multi-level_graph}
+  title  = {{TaskGraph}: Dynamic Hierarchical Memory for Long-Horizon Language Model Agents}
 }
 ```

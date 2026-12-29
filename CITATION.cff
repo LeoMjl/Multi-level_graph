@@ -4,7 +4,6 @@ type: software
 title: "TaskGraph: Dynamic Hierarchical Memory for Long-Horizon Language Model Agents"
 authors:
   - name: "TaskGraph contributors"
-repository-code: "https://github.com/LeoMjl/Multi-level_graph"
 keywords:
   - language model agents
   - agent memory
