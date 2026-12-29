@@ -6,7 +6,9 @@ from typing import Any
 from mlg.graph import EdgeType, NodeLevel, NodeStatus
 from mlg.stabletoolbench.ablation import TaskGraphAblation
 from mlg.stabletoolbench.dependency_builder import (
+    DependencyConfig,
     build_dependency_candidates,
+    record_dependency_use,
     candidate_edge_metadata,
     evaluate_dependency_readiness,
 )
@@ -24,6 +26,9 @@ from mlg.stabletoolbench.trajectory_context import (
 )
 from mlg.stabletoolbench.trajectory_state import apply_observation_state
 from mlg.stabletoolbench.dependency_filter import dependency_context, validate_selection
+from mlg.stabletoolbench.hybrid_recall import DenseIndex
+
+
 class ProgressiveToolGraph:
     """Progressively expanded, dependency-aware TaskGraph for one tool task."""
     def __init__(
@@ -35,9 +40,13 @@ class ProgressiveToolGraph:
         plan_source: str = "model",
         ablation: TaskGraphAblation | None = None,
         dependency_filter=None,
+        dependency_config: DependencyConfig | None = None,
+        dense_index: DenseIndex | None = None,
     ) -> None:
         self.ablation = ablation or TaskGraphAblation()
         self.dependency_filter = dependency_filter
+        self.dependency_config = dependency_config or DependencyConfig()
+        self.dense_index = dense_index or DenseIndex()
         self.tools = list(tools or [])
         self.query = query
         self.plan = self._normalize_plan(plan)
@@ -234,6 +243,8 @@ class ProgressiveToolGraph:
                     continue
                 if readiness == "ready":
                     step.status = NodeStatus.ACTIVE
+                    # Pending steps may be filtered repeatedly before their first execution.
+                    record_dependency_use(self.graph, step.node_id, self.turn)
                     self.current_stage_id = stage_id
                     self.current_step_id = step.node_id
                     return step.node_id
@@ -286,13 +297,6 @@ class ProgressiveToolGraph:
     def _attach_expansion_dependencies(self, step_ids: list[str], *, new_state_ids=()) -> None:
         for step_id in step_ids:
             step = self.graph.nodes[step_id]
-            for source_ref in ([] if new_state_ids else step.metadata.get("references", [])):
-                source = self.layout.step_by_ref.get(str(source_ref), str(source_ref))
-                if source in self.graph.nodes and source != step_id:
-                    source_node = self.graph.nodes[source]
-                    source_node.metadata["ref_count"] = int(
-                        source_node.metadata.get("ref_count", 0)
-                    ) + 1
             hard_ids = []
             unresolved = []
             for source_ref in step.metadata.get("depends_on", []):
@@ -336,15 +340,9 @@ class ProgressiveToolGraph:
                 continue
             candidates = build_dependency_candidates(
                 self.graph, step_id, hard_dependency_ids=hard_ids,
-                channels=self.ablation.channels,
-                new_state_ids=tuple(dict.fromkeys([
-                    *new_state_ids,
-                    *(edge.source_id for edge in self.graph.edges
-                      if new_state_ids and edge.target_id == step_id
-                      and edge.metadata.get("selection") == "agent_dependency_filter"
-                      and self.graph.nodes[edge.source_id].level == NodeLevel.L4
-                      and self.graph.nodes[edge.source_id].status != NodeStatus.DROPPED),
-                ])),
+                channels=self.ablation.channels, config=self.dependency_config,
+                dense_index=self.dense_index, current_turn=self.turn,
+                new_state_ids=new_state_ids,
             )
             context = dependency_context(self.graph, step_id, candidates.fused_candidates)
             if not candidates.fused_candidates:
@@ -387,9 +385,18 @@ class ProgressiveToolGraph:
                 "target_id": step_id,
                 "policy": "three_channel_union_then_agent_filter",
                 "trigger": "state_writeback" if new_state_ids else "stage_expansion",
+                "retrieval_config": {
+                    "channels": list(self.ablation.channels),
+                    "dense_top_k": self.dependency_config.dense_top_k,
+                    "lexical_top_k": self.dependency_config.lexical_top_k,
+                    "activity_limit": self.dependency_config.activity_limit,
+                    "max_candidates": self.dependency_config.max_candidates,
+                },
                 "hard": list(candidates.hard_dependencies),
                 "Vc": list(candidates.structural_candidates),
                 "Cdep": list(candidates.semantic_candidates),
+                "dense_candidates": list(candidates.dense_candidates),
+                "lexical_candidates": list(candidates.lexical_candidates),
                 "Vr": list(candidates.reference_candidates),
                 "fusion_pool": list(candidates.fusion_pool),
                 "candidates": list(candidates.fused_candidates),
@@ -620,7 +627,10 @@ class ProgressiveToolGraph:
                 node.node_id for node in self.graph.children(stage_id, NodeLevel.L3)
                 if node.node_id != step_id and node.status == NodeStatus.PENDING
             ]
-            self._attach_expansion_dependencies(pending_ids, new_state_ids=new_state_ids)
+            # Let every observable write compete, including earlier non-retained facts.
+            observed = [entry["node_id"] for entry in self.l4_writeback_trace
+                        if self.graph.nodes[entry["node_id"]].status != NodeStatus.DROPPED]
+            self._attach_expansion_dependencies(pending_ids, new_state_ids=observed)
 
     def _stage_parent(self, step_id: str) -> str:
         for edge in self.graph.edges:

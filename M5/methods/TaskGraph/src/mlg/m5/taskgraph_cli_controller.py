@@ -408,14 +408,14 @@ class TaskGraphCodexController:
         if retries < 0:
             raise ValueError("retries must be non-negative")
         if run_mode == "formal" and retries != 5:
-            raise ValueError("Formal v14 runs require exactly 5 retries (6 attempts)")
+            raise ValueError("Formal runs require exactly 5 retries (6 attempts)")
         configured_dependency = dependency_config or PaperDependencyConfig()
         default_dependency = PaperDependencyConfig()
         if run_mode == "formal" and (
             configured_dependency != default_dependency or token_budget != 12000
         ):
             raise ValueError(
-                "Formal v14 runs require the preregistered dependency and token policies"
+                "Formal runs require the preregistered dependency and token policies"
             )
         self.m5_root = m5_root.resolve()
         self.run_dir = run_dir.resolve()
@@ -614,8 +614,8 @@ class TaskGraphCodexController:
             self._protocol().repair_pending_commit(chapter_id)
         elif stage == "awaiting_postwrite_judgment":
             raise CollaborationProtocolError(
-                "Obsolete postwrite-judge stage cannot be auto-run; start a fresh "
-                "three-role run or migrate this pilot evidence explicitly"
+                "Automatic execution cannot resume from the postwrite judgment stage. "
+                "Start a separate three-role run or migrate the evidence explicitly."
             )
         else:
             raise CollaborationProtocolError(f"Unknown controller stage: {stage}")

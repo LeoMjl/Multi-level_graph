@@ -30,7 +30,7 @@ def dump_taskgraph_memory(memory: Any, base: dict[str, Any]) -> dict[str, Any]:
 
 def load_taskgraph_memory(memory: Any, state: dict[str, Any]) -> None:
     if state.get("schema") != memory.state_schema:
-        raise RuntimeError("Legacy M5 TaskGraph state is incompatible; start a new run directory")
+        raise RuntimeError("Incompatible TaskGraph checkpoint schema. Start a separate run directory.")
     if state.get("embedding_model") != memory.embeddings.model:
         raise RuntimeError("M5 TaskGraph embedding model changed inside a resumable run")
     memory.total_volumes = int(state["total_volumes"])

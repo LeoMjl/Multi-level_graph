@@ -16,11 +16,13 @@ bash scripts/start_official_services.sh
 ## Run the agents
 
 Run from `M3`. Set `TOKENIZER_DIR` to the local tokenizer directory for the serving model.
-Its chat template must match the server. The following example uses the model directory
-from the service launcher.
+Its chat template must match the server. For dense retrieval, point `M3_DENSE_ENCODER`
+to a local BGE English model directory with the tokenizer and `model.safetensors`.
+The encoder also accepts the `WORKFLOW_ENCODER` path used by M1.
 
 ```bash
 export TOKENIZER_DIR="$PWD/models/${AGENT_MODEL:-Qwen3-14B-AWQ}"
+export M3_DENSE_ENCODER="$PWD/models/bge-small-en-v1.5"
 METHOD=ours SUBSET=all bash scripts/run_toolbench.sh
 METHOD=cot SUBSET=all bash scripts/run_toolbench.sh
 METHOD=dfs SUBSET=all bash scripts/run_toolbench.sh
@@ -49,9 +51,22 @@ METHOD=ours ABLATION_MODE=only_semantic OUTPUT_ROOT=results/semantic bash script
 | Single channel | `only_structural`, `only_semantic`, `only_activity` |
 | Two channels | `without_structural`, `without_semantic`, `without_activity` |
 
-Hard plan dependencies remain in each channel comparison. The semantic channel uses
-sparse term cosine by default. The candidate builder accepts external scores through
-`semantic_scores`.
+### Dependency selection
+
+* **Structure.** Follow inclusion edges to collect earlier records belonging to the
+  current L2 stage. Explicit plan prerequisites enter the candidate set separately.
+* **Semantics.** Rank available history twice, by normalized BGE embeddings and by
+  lexical term cosine. Merge both top-K lists by node ID. `M3_DENSE_TOP_K` and
+  `M3_LEXICAL_TOP_K` each default to 8. Supplied `semantic_scores` replace only
+  the dense scores. Runs with the semantic channel disabled skip the encoder.
+* **Activity.** Rank up to 100 nodes by unresolved or active status, execution
+  frequency and importance, with weights 0.45, 0.30 and 0.25. The score halves
+  every 40 logical turns since creation or last use. Importance ranges from 1 to 5
+  and defaults to 3. Only dependencies retained when a step starts execution
+  receive a usage update.
+
+The agent checks evidence and provenance in the merged set. The dependency trace
+records the dense and lexical lists, channel membership and the final selection.
 
 ## Official evaluation
 

@@ -3,7 +3,7 @@ ABLATION_EXPERIMENTS = ["m1", "m2", "m3"]
 AUXILIARY_EXPERIMENTS = ["a1", "a2", "a3", "a4", "a5"]
 ALL_EXPERIMENTS = MAIN_EXPERIMENTS + AUXILIARY_EXPERIMENTS
 
-# Suite aliases used by current scripts.
+# Experiment suite aliases.
 CORE_EXPERIMENTS = MAIN_EXPERIMENTS
 FULL_EXPERIMENTS = ALL_EXPERIMENTS
 LEGACY_EXPERIMENTS = ["exp3", "exp4", "exp5"]

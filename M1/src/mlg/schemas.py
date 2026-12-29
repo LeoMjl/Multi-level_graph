@@ -185,9 +185,8 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 def visible_sidecar(sidecar: dict[str, Any], *, graph_ablation: str = "") -> dict[str, Any]:
     """Return the structurally isolated, non-oracle sidecar method view.
 
-    Version-1 sidecars mixed observable and evaluator data at the top level.  They
-    fail closed here: the method receives no precomputed graph and rebuilds one from
-    its raw payload instead of risking use of contaminated nodes or edges.
+    Rebuild from the raw payload when the sidecar does not isolate the
+    observable graph from evaluator data.
     """
     observable = sidecar.get("observable_graph", {}) if sidecar.get("schema") == "mlg-sidecar-v2" else {}
     nodes = [dict(node) for node in observable.get("nodes", []) if isinstance(node, dict)]

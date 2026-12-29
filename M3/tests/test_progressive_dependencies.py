@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock
 
 from mlg.graph import EdgeType, NodeStatus
 from mlg.stabletoolbench.ablation import TaskGraphAblation
@@ -25,6 +26,7 @@ def make_graph(callback=keep_state, mode="full"):
             "global_state": []}
     graph = ProgressiveToolGraph("Find city", tools, plan,
                                  dependency_filter=callback,
+                                 dense_index=Mock(source="test", scores=Mock(return_value={})),
                                  ablation=TaskGraphAblation(mode=mode))
     stage = graph.stage_to_expand()
     steps = [

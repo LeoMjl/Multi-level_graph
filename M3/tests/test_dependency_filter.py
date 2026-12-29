@@ -1,8 +1,8 @@
 import json
 import unittest
 
-from mlg.graph import NodeLevel, NodeStatus, TaskGraph
-from mlg.stabletoolbench.dependency_builder import build_dependency_candidates
+from mlg.graph import EdgeType, NodeLevel, NodeStatus, TaskGraph
+from mlg.stabletoolbench.dependency_builder import DependencyConfig, build_dependency_candidates
 from mlg.stabletoolbench.dependency_filter import (
     dependency_context, request_dependency_filter, validate_selection,
 )
@@ -49,9 +49,16 @@ class DependencyFilterTests(unittest.TestCase):
                             "evidence": "confirmed location"}]}
 
     def test_each_channel_can_recall_independently(self):
+        stage = self.graph.add_node(NodeLevel.L2, "stage", 0, "T.S", status=NodeStatus.DONE)
+        for child in (self.structural, self.target):
+            self.graph.add_edge(stage, child, EdgeType.INCLUSION)
         candidates = build_dependency_candidates(
             self.graph, self.target, semantic_scores={self.semantic: 0.9},
+            config=DependencyConfig(activity_limit=1, lexical_top_k=0),
         )
+        self.assertEqual(candidates.structural_candidates, (self.structural,))
+        self.assertEqual(candidates.semantic_candidates, (self.semantic,))
+        self.assertEqual(candidates.reference_candidates, (self.active,))
         self.assertEqual(set(candidates.fused_candidates),
                          {self.structural, self.active, self.semantic})
         self.assertFalse(candidates.diagnostic(self.structural).referenced_or_active)

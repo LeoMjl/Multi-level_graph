@@ -12,8 +12,7 @@ WRITER_REQUESTED_HAN_CHARS = (2000, 2500)
 # without a retry even when it exceeds the writer-facing target.
 MECHANICAL_ACCEPTED_HAN_CHARS = (2000, 3500)
 
-# Historical TaskGraph artifacts were generated and checked with one shared
-# 2000..3000 band. The commit guard keeps that interpretation read-only.
+# Read-only records with a shared writing and acceptance range use 2000–3000 characters.
 LEGACY_WRITER_REQUESTED_HAN_CHARS = (2000, 3000)
 LEGACY_MECHANICAL_ACCEPTED_HAN_CHARS = (2000, 3000)
 

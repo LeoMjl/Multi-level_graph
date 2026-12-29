@@ -124,8 +124,8 @@ def main(argv: list[str] | None = None) -> None:
         stored_revision = existing_state.get("config", {}).get("protocol_revision")
         if stored_revision != CollaborationRunState.protocol_revision:
             raise SystemExit(
-                f"Historical {stored_revision} run is read-only under "
-                f"{CollaborationRunState.protocol_revision}; only status/guard are allowed"
+                "This run uses an incompatible collaboration protocol. "
+                "Only status and guard operations are available."
             )
     if args.action == "status":
         if existing_state is None:
@@ -190,8 +190,8 @@ def main(argv: list[str] | None = None) -> None:
         stored_revision = stored_state.get("config", {}).get("protocol_revision")
         if stored_revision != CollaborationRunState.protocol_revision:
             raise RuntimeError(
-                f"Historical {stored_revision} run is read-only under "
-                f"{CollaborationRunState.protocol_revision}; start a fresh run"
+                "This run uses an incompatible collaboration protocol. "
+                "Start a separate run directory."
             )
     dependency_config = (
         PaperDependencyConfig(**stored_state["config"]["dependency_config"])

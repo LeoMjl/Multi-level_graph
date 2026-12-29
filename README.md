@@ -61,9 +61,9 @@ One record can appear in several channels. In the amended itinerary example belo
 
 | Setting | StableToolBench | Long-form writing |
 | --- | --- | --- |
-| Structural | Shared path prefix within 8 turns, plus explicit plan dependencies | Shared scope below the root within 12 chapters |
-| Semantic | Sparse term cosine with a threshold of 0.18 by default. The builder also accepts external scores. | Up to 128 embedding matches with cosine similarity of at least 0.35, plus matching state keys |
-| Activity | Active nodes or nodes with at least two references | Top 100 by unresolved status, reference frequency, importance and time decay with a 40-chapter half-life |
+| Structural | Earlier records in the same L2 stage, identified by inclusion edges | Shared scope below the root within 12 chapters |
+| Semantic | Union of dense and lexical top-K lists, each defaulting to 8 results | Up to 128 embedding matches with cosine similarity of at least 0.35, plus matching state keys |
+| Activity | Top 100 by status, execution frequency and importance with a 40-turn half-life | Top 100 by unresolved status, reference frequency, importance and time decay with a 40-chapter half-life |
 | Selection | The agent checks candidate IDs, provenance and evidence. | The agent reviews up to 192 ranked candidates before writing. |
 
 See [tool candidates](M3/src/mlg/stabletoolbench/dependency_builder.py), [selection validation](M3/src/mlg/stabletoolbench/dependency_filter.py), [chapter ranking](M5/methods/TaskGraph/src/mlg/m5/taskgraph_dependency.py) and [writing settings](M5/methods/TaskGraph/src/mlg/m5/taskgraph_config.py).

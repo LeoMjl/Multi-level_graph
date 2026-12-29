@@ -4,7 +4,9 @@ from unittest.mock import Mock
 from mlg.graph import EdgeType, NodeLevel, NodeStatus, TaskGraph
 from mlg.stabletoolbench.ablation import CHANNEL_MODES
 from mlg.stabletoolbench.budget import BudgetedModel, BudgetExceeded, QueryBudget
-from mlg.stabletoolbench.dependency_builder import build_dependency_candidates
+from mlg.stabletoolbench.dependency_builder import (
+    DependencyConfig, build_dependency_candidates, record_dependency_use,
+)
 
 
 class Tokenizer:
@@ -54,6 +56,7 @@ class QueryLimits(TestCase):
 
     def test_channel_selection_and_reference_counts(self):
         graph = TaskGraph()
+        stage = graph.add_node(NodeLevel.L2, "stage", 0, "scope", status=NodeStatus.DONE)
         def add(name, turn, path, **metadata):
             return graph.add_node(NodeLevel.L4, name, turn, path, status=NodeStatus.DONE,
                                   metadata=metadata)
@@ -62,12 +65,16 @@ class QueryLimits(TestCase):
         hard = add("d", 1, "d")
         for dest in (hard, ids["structural"]):
             graph.add_edge(ids["activity"], dest, EdgeType.DEPENDENCY)
+            record_dependency_use(graph, dest, 20)
         target = graph.add_node(NodeLevel.L3, "b", 21, "scope/t", status=NodeStatus.ACTIVE)
+        for node_id in (ids["structural"], target):
+            graph.add_edge(stage, node_id, EdgeType.INCLUSION)
+        policy = DependencyConfig(dense_top_k=1, lexical_top_k=1, activity_limit=1)
         for mode, channels in CHANNEL_MODES.items():
             with self.subTest(mode=mode):
                 result = build_dependency_candidates(
                     graph, target, hard_dependency_ids=(hard,), channels=channels,
-                    semantic_scores={ids["semantic"]: 1.0},
+                    semantic_scores={ids["semantic"]: 1.0}, config=policy,
                 )
                 self.assertEqual(set(result.fused_candidates), {hard, *(ids[c] for c in channels)})
                 self.assertEqual(result.fused_candidates[0], hard)

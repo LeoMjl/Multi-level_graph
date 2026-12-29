@@ -2185,20 +2185,9 @@ def attach_query_dependencies(graph: TaskGraph, query_step_id: str, evidence: li
 
 
 def recover_dependencies(graph: TaskGraph, evidence: list[str], target_id: str = "") -> list[dict]:
-    """Recover dependency edges that should be surfaced for the answer.
+    """Collect evidence-backed dependencies and non-global L4 conversation facts.
 
-    The old version only kept edges whose source text appeared in the retrieval
-    evidence. That filtered out real conversation facts (L4 nodes extracted from
-    history) whenever retrieval happened to prefer the injected "Progress update"
-    messages -- so ours reported progress-message dependencies instead of the
-    conversation-fact dependencies gold expects.
-
-    Now we surface two kinds of dependencies:
-      1. Evidence-backed edges (original behavior) -- keeps precision high.
-      2. Real conversation-fact L4 nodes (extracted from history, non-global) that
-         are NOT injected progress messages. These are the facts gold labels point at,
-         so including them lets the semantic judge find coverage even when retrieval
-         did not rank them at the top.
+    Exclude progress messages when collecting facts from the dialogue history.
     """
     deps = []
     seen_keys: set[tuple[str, str]] = set()
@@ -2414,10 +2403,7 @@ def build_graph_context_block(
 ) -> tuple[str, dict]:
     active = [node for node in graph.nodes.values() if node.status == NodeStatus.ACTIVE]
     globals_ = [node for node in graph.nodes.values() if node.level == NodeLevel.L4 and node.is_global]
-    # Surface the inferred stage progression so the LLM can reason about which phase the
-    # task is currently in. Without this block the LLM only saw "Active Nodes" with the
-    # stage label already attached, giving it nothing to reason FROM when the label was
-    # wrong or placeholder. Now it sees the ordered phases + active marker.
+    # Include ordered phases and the active marker so the reader can infer task progress.
     stage_node = next((node for node in graph.nodes.values() if node.level == NodeLevel.L2), None)
     progression = (stage_node.metadata.get("progression") if stage_node else None) or []
     progression_lines = [

@@ -71,7 +71,7 @@ class CollaborationRunState:
             config != PaperDependencyConfig() or token_budget != 12000
         ):
             raise ValueError(
-                "Formal v14 runs require the preregistered dependency and token policies"
+                "Formal runs require the preregistered dependency and token policies"
             )
         self.dataset = M5Dataset(m5_root)
         self.run_dir = run_dir.resolve()
@@ -150,8 +150,7 @@ class CollaborationRunState:
         stored_schema = self.state.get("schema")
         if stored_schema in self.legacy_schemas:
             raise CollaborationProtocolError(
-                "Legacy v3/v4 collaboration state is read-only pilot evidence; "
-                "start a new run directory"
+                "This collaboration state is read-only. Start a separate run directory."
             )
         elif stored_schema != self.schema:
             raise CollaborationProtocolError("Incompatible collaboration state")

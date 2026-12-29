@@ -2,23 +2,24 @@ from __future__ import annotations
 
 import math
 import re
+import os
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping
 
 from mlg.graph import EdgeType, Node, NodeLevel, NodeStatus, TaskGraph
 from mlg.stabletoolbench.ablation import CHANNELS
+from mlg.stabletoolbench.hybrid_recall import DenseIndex
 
 
 @dataclass(frozen=True)
 class DependencyConfig:
-    """Deterministic candidate policy for progressive TaskGraph expansion."""
+    """Per-channel retrieval budgets. The optional shortlist excludes hard prerequisites."""
 
-    window_turns: int = 8
-    semantic_threshold: float = 0.18
-    reference_threshold: int = 2
+    dense_top_k: int = field(default_factory=lambda: int(os.getenv("M3_DENSE_TOP_K", "8")))
+    lexical_top_k: int = field(default_factory=lambda: int(os.getenv("M3_LEXICAL_TOP_K", "8")))
+    activity_limit: int = 100
     max_candidates: int | None = None
-    min_shared_path_depth: int = 1
     candidate_levels: tuple[NodeLevel, ...] = (
         NodeLevel.L2,
         NodeLevel.L3,
@@ -32,12 +33,12 @@ class DependencyConfig:
     )
 
     def __post_init__(self) -> None:
-        if self.window_turns < 0 or self.reference_threshold < 0:
-            raise ValueError("window and reference thresholds must be non-negative")
-        if (self.max_candidates is not None and self.max_candidates < 0) or self.min_shared_path_depth < 0:
+        if not 0 <= self.activity_limit <= 100:
+            raise ValueError("activity_limit must be between 0 and 100")
+        if min(self.dense_top_k, self.lexical_top_k) < 0 or (
+            self.max_candidates is not None and self.max_candidates < 0
+        ):
             raise ValueError("candidate limits must be non-negative")
-        if not -1.0 <= self.semantic_threshold <= 1.0:
-            raise ValueError("semantic_threshold must be in [-1, 1]")
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,9 @@ class CandidateDiagnostic:
     ref_count: int
     turn_distance: int
     selected: bool
+    dense_score: float
+    lexical_score: float
+    activity_score: float
 
     @property
     def sources(self) -> tuple[str, ...]:
@@ -77,6 +81,8 @@ class DependencyCandidates:
     fused_candidates: tuple[str, ...]
     diagnostics: tuple[CandidateDiagnostic, ...]
     semantic_backend: str
+    dense_candidates: tuple[str, ...]
+    lexical_candidates: tuple[str, ...]
 
     def diagnostic(self, node_id: str) -> CandidateDiagnostic:
         return next(item for item in self.diagnostics if item.node_id == node_id)
@@ -111,13 +117,10 @@ def build_dependency_candidates(
     config: DependencyConfig | None = None,
     new_state_ids: tuple[str, ...] | list[str] = (),
     channels: tuple[str, ...] = CHANNELS,
+    dense_index: DenseIndex | None = None,
+    current_turn: int | None = None,
 ) -> DependencyCandidates:
-    """Build deduplicated ``hard union Vc union Cdep union Vr`` candidates.
-
-    ``semantic_scores`` accepts scores from any separately configured encoder.
-    When absent, a deterministic sparse token cosine is used; it requires no
-    model or download and is recorded in the returned diagnostics.
-    """
+    """Recall from available history. Supplied dense scores replace only the encoder."""
 
     policy = config or DependencyConfig()
     if not set(channels).issubset(CHANNELS):
@@ -130,80 +133,77 @@ def build_dependency_candidates(
         node = _require_node(graph, node_id)
         if node.level != NodeLevel.L4 or node.status == NodeStatus.DROPPED:
             raise ValueError("Write-back candidates must be available L4 states")
+        if node.sub_type in policy.excluded_subtypes or node.level not in policy.candidate_levels:
+            continue
+        if current_turn is not None and node.turn_index > current_turn:
+            raise ValueError("A write-back cannot be from a future turn")
         if node_id not in history_ids:
             history.append(node)
             history_ids.add(node_id)
-    current_turn = max([target.turn_index, *(n.turn_index for n in history)])
-    provided = semantic_scores is not None
-    use_semantic = "semantic" in channels
-    target_terms = _node_terms(target) if use_semantic and not provided else Counter()
-    target_norm = _norm(target_terms)
-    scores = {
-        node.node_id: _safe_score(semantic_scores.get(node.node_id, 0.0))
-        if provided else _sparse_cosine(node, target_terms, target_norm)
-        for node in history
-    } if use_semantic else {}
-    structural = {
-        node.node_id for node in history
-        if current_turn - node.turn_index <= policy.window_turns
-        and _paths_overlap(node.path, target.path, policy.min_shared_path_depth)
-    } if "structural" in channels else set()
-    # Hard plan dependencies survive all optional recall ablations.
-    structural.update(hard)
-    semantic = {
-        node.node_id for node in history
-        if scores[node.node_id] >= policy.semantic_threshold
-    } if use_semantic else set()
-    diagnostic_ids = list(dict.fromkeys([*hard, *(node.node_id for node in history)]))
-    ref_counts = Counter(
-        edge.source_id for edge in graph.edges if edge.edge_type == EdgeType.DEPENDENCY
-    )
-    for node_id in diagnostic_ids:
-        ref_counts[node_id] = max(ref_counts[node_id], _declared_references(graph.nodes[node_id]))
-    referenced = {
-        node.node_id for node in history
-        if ref_counts[node.node_id] >= policy.reference_threshold
-        or node.status == NodeStatus.ACTIVE
-    } if "activity" in channels else set()
-    fused = structural | referenced | semantic
-    insertion = {node_id: index for index, node_id in enumerate(graph.nodes)}
-    ranked = sorted(
-        fused - set(hard),
-        key=lambda node_id: (
-            -scores.get(node_id, 0.0),
-            -ref_counts[node_id] if "activity" in channels else 0,
-            -graph.nodes[node_id].turn_index,
-            insertion[node_id],
-            node_id,
-        ),
-    )[: policy.max_candidates]
-    selected = tuple(hard) + tuple(ranked)
+    turn = max([target.turn_index, current_turn or 0, *(n.turn_index for n in history)])
+    structural = _same_stage(graph, target, history) if "structural" in channels else set()
+    dense, lexical = {}, {}
+    backend = "disabled_by_ablation"
+    if "semantic" in channels:
+        backend = "lexical"
+        if policy.dense_top_k:
+            if semantic_scores is None:
+                encoder = dense_index or DenseIndex()
+                semantic_scores = encoder.scores(
+                    f"{target.content} {target.value}".strip(),
+                    {n.node_id: f"{n.content} {n.value}".strip() for n in history},
+                )
+                backend = f"dense:{os.path.basename(os.path.normpath(encoder.source))}"
+            else:
+                backend = "provided"
+            dense = {n.node_id: _safe_score(semantic_scores[n.node_id])
+                     for n in history if n.node_id in semantic_scores}
+        if policy.lexical_top_k:
+            query = _node_terms(target)
+            norm = _norm(query)
+            lexical = {n.node_id: _sparse_cosine(n, query, norm) for n in history}
+            if policy.dense_top_k:
+                backend += "+lexical"
+        elif not policy.dense_top_k:
+            backend = "disabled_by_budget"
+    dense_ids = _top(dense, policy.dense_top_k)
+    lexical_ids = _top(lexical, policy.lexical_top_k)
+    semantic = set(dense_ids).union(lexical_ids)
+    activity = ({n.node_id: activity_score(n, turn) for n in history}
+                if "activity" in channels else {})
+    active_ids = _top(activity, policy.activity_limit)
+    active = set(active_ids)
+    fused = structural | semantic | active | set(hard)
+
+    def similarity(key: str) -> float:
+        return max(dense.get(key, 0.0), lexical.get(key, 0.0))
+
+    # Stable graph order breaks ties without allowing a disabled channel to affect ranks.
+    optional = _graph_order(graph, fused.difference(hard))
+    ranked = sorted(optional, key=lambda k: (
+        -similarity(k), -activity.get(k, 0.0), -graph.nodes[k].turn_index,
+    ))
+    selected = hard + tuple(ranked[:policy.max_candidates])
     selected_set = set(selected)
     diagnostics = tuple(
         CandidateDiagnostic(
-            node_id=node_id,
-            hard=node_id in hard,
-            structural=node_id in structural,
-            semantic=node_id in semantic,
-            referenced_or_active=node_id in referenced,
-            semantic_score=scores.get(node_id, 0.0),
-            ref_count=ref_counts[node_id],
-            turn_distance=max(0, target.turn_index - graph.nodes[node_id].turn_index),
-            selected=node_id in selected_set,
+            node_id=k, hard=k in hard, structural=k in structural,
+            semantic=k in semantic, referenced_or_active=k in active,
+            semantic_score=similarity(k), dense_score=dense.get(k, 0.0),
+            lexical_score=lexical.get(k, 0.0), activity_score=activity.get(k, 0.0),
+            ref_count=_uses(graph.nodes[k]),
+            turn_distance=max(0, turn - graph.nodes[k].turn_index),
+            selected=k in selected_set,
         )
-        for node_id in diagnostic_ids
+        for k in _graph_order(graph, history_ids.union(hard))
     )
     return DependencyCandidates(
-        target_id=target_id,
-        hard_dependencies=hard,
+        target_id=target_id, hard_dependencies=hard,
         structural_candidates=_graph_order(graph, structural),
         semantic_candidates=_graph_order(graph, semantic),
-        reference_candidates=_graph_order(graph, referenced),
-        fusion_pool=tuple(hard) + _graph_order(graph, fused - set(hard)),
-        fused_candidates=selected,
-        diagnostics=diagnostics,
-        semantic_backend=("disabled_by_ablation" if not use_semantic else
-                          "provided" if provided else "deterministic_sparse_cosine_v1"),
+        dense_candidates=dense_ids, lexical_candidates=lexical_ids,
+        reference_candidates=active_ids, fusion_pool=hard + optional,
+        fused_candidates=selected, diagnostics=diagnostics, semantic_backend=backend,
     )
 
 
@@ -223,6 +223,9 @@ def candidate_edge_metadata(
         "hard": candidate.hard,
         "blocking": candidate.hard if blocking is None else bool(blocking),
         "semantic_score": candidate.semantic_score,
+        "dense_score": candidate.dense_score,
+        "lexical_score": candidate.lexical_score,
+        "activity_score": candidate.activity_score,
         "ref_count": candidate.ref_count,
     }
     if confidence is not None:
@@ -332,24 +335,48 @@ def _eligible_history(
     ]
 
 
-def _paths_overlap(left: str, right: str, minimum_depth: int) -> bool:
-    if minimum_depth == 0:
-        return True
-    left_parts = tuple(item for item in re.split(r"[./\\]+", left) if item)
-    right_parts = tuple(item for item in re.split(r"[./\\]+", right) if item)
-    shared = 0
-    for left_item, right_item in zip(left_parts, right_parts):
-        if left_item != right_item:
-            break
-        shared += 1
-    return shared >= minimum_depth
+def _same_stage(graph: TaskGraph, target: Node, history: list[Node]) -> set[str]:
+    # Use actual inclusion ancestry. Distinct stages can share a root path.
+    parents = {e.target_id: e.source_id for e in graph.edges
+               if e.edge_type == EdgeType.INCLUSION}
+
+    def stage(node: Node) -> str | None:
+        while node.level in (NodeLevel.L3, NodeLevel.L4):
+            parent = graph.nodes.get(parents.get(node.node_id, ""))
+            if parent is None or parent.level.value >= node.level.value:
+                return None
+            node = parent
+        return node.node_id if node.level == NodeLevel.L2 else None
+
+    owner = stage(target)
+    return {n.node_id for n in history
+            if owner and n.level != NodeLevel.L2 and stage(n) == owner}
 
 
-def _declared_references(node: Node) -> int:
-    try:
-        return int(node.metadata.get("ref_count", 0))
-    except (TypeError, ValueError, OverflowError):
-        return 0
+def _uses(node: Node) -> int:
+    return max(0, int(_safe_score(node.metadata.get("ref_count", 0))))
+
+
+def activity_score(node: Node, turn: int) -> float:
+    """Supplement S1, Eq. S2, evaluated at the current logical turn."""
+    unresolved = node.status in (NodeStatus.PENDING, NodeStatus.ACTIVE)
+    freq = min(1.0, math.log2(1 + _uses(node)) / 3)
+    importance = min(5.0, max(1.0, _safe_score(node.metadata.get("importance", 3))))
+    last = max(node.turn_index, int(_safe_score(node.metadata.get("last_use_turn", 0))))
+    age = max(0, turn - last)
+    return (0.45 * unresolved + 0.30 * freq + 0.25 * importance / 5) * 2 ** (-age / 40)
+
+
+def record_dependency_use(graph: TaskGraph, step_id: str, turn: int) -> None:
+    """Count retained sources once when the selected step starts executing."""
+    for node_id in {n.node_id for n in graph.dependencies(step_id)}:
+        node = graph.nodes[node_id]
+        node.metadata.update(ref_count=_uses(node) + 1, last_use_turn=turn)
+
+
+def _top(scores: dict[str, float], k: int) -> tuple[str, ...]:
+    # Python's stable sort resolves ties in graph insertion order.
+    return tuple(sorted(scores, key=scores.get, reverse=True)[:k])
 
 
 def _node_terms(node: Node) -> Counter[str]:
@@ -379,7 +406,7 @@ def _sparse_cosine(left: Node, right_terms: Counter[str], right_norm: float) -> 
 def _safe_score(value: object) -> float:
     try:
         score = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     return score if math.isfinite(score) else 0.0
 

@@ -1,4 +1,4 @@
-"""Public entry point for the current Progressive v3 TaskGraph."""
+"""Public entry point for the StableToolBench execution graph."""
 
 from mlg.stabletoolbench.progressive_graph import (
     ProgressiveToolGraph as ToolTrajectoryGraph,

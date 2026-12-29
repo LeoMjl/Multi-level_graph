@@ -40,7 +40,7 @@ def validate_preference_artifact(payload: dict, path: Path) -> None:
     if invalid:
         preview = ", ".join(invalid[:10])
         raise ValueError(
-            f"Preference artifact is incomplete or uses a legacy order protocol: "
+            f"Preference artifact is incomplete or has an invalid presentation order: "
             f"{path} (invalid query ids: {preview})"
         )
 

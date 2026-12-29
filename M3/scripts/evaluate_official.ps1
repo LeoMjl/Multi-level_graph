@@ -90,7 +90,7 @@ try {
             --output-root $OutputRoot `
             --method $label `
             --output "$OutputRoot\$label`_artifact_audit.json"
-        if ($LASTEXITCODE -ne 0) { throw "Progressive v3 M3 artifact validation failed" }
+        if ($LASTEXITCODE -ne 0) { throw "StableToolBench artifact validation failed" }
     }
     foreach ($group in $subsets) {
         $convertedFile = Join-Path $convertedBase "$label\$group.json"

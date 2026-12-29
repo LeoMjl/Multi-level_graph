@@ -40,7 +40,7 @@ def summarize_run(run_dir: Path) -> str:
 
 
 def _is_grouped(summary: dict[str, Any]) -> bool:
-    """Detect the new {run_mode: {method: {...}}} layout vs legacy {method: {...}}.
+    """Detect summaries grouped by run mode and method.
 
     We treat the top-level value as a group if it maps to a dict whose values are
     themselves dicts containing metric entries (dicts with 'mean').
